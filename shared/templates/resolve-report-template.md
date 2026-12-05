@@ -14,19 +14,21 @@
 
 ---
 
-## 2. Append-Only Resolution Ledger (`R01..RN`)
+## 2. Append-Only Resolution Ledger (Reuses Review IDs Directly)
 
-> Every raw item from the review (blocking, non-blocking, footnotes, capped items, testing ideas) gets a stable ID in source order. Allowed dispositions ONLY: `fixed-now`, `confirmed-open`, `stale`, `refuted`, `accepted-design`, `design-decision`, `duplicate` (no `skip`).
+> Reuse the raw review's round-scoped IDs (`R<N>-F1..Fk`, `R<N>-N1..Nm`) verbatim as the primary key — **never invent a parallel `R01..RN` sequence**. Carry forward `Explore Ref` on every row (and note any newly spawned Explore ID such as `spawns C1`). If neighbor search discovers a brand-new sibling issue not present in the raw review, append `R<N>-S1..` with `Spawned By: R<N>-Fk`.
+> Allowed dispositions ONLY: `fixed-now`, `confirmed-open`, `stale`, `refuted`, `accepted-design`, `design-decision`, `duplicate` (no `skip`).
 
-| ID | Raw Ref | Severity | Original Claim & Proposed Repair (Verbatim Summary) | Truth & Evidence | Kind (`Enforcement Gap` / `Law Change` / `Doc/Hygiene`) | Final Disposition | Action Taken & Lasting Value |
+| Review ID | Explore Ref | Severity | Original Claim & Proposed Repair (Verbatim Summary) | Truth & Evidence | Kind (`Enforcement Gap` / `Law Change` / `Doc/Hygiene`) | Final Disposition | Action Taken & Lasting Value |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| **R01** | `F1` | `<severity>` | `<original claim>` | `<True / Partially true / Refuted + executed evidence>` | `<kind>` | `<disposition>` | `<generalized verifier/fix change + mutant killed>` |
+| **R<N>-F1** | `<V1 / L1>` | `<severity>` | `<original claim>` | `<True / Partially true / Refuted + executed evidence>` | `<kind>` | `<disposition>` | `<generalized verifier/fix change + mutant killed>` |
 
 ---
 
 ## 3. Loss Audit (Step 7 — Mandatory)
 
-- **Raw items in review report**: `<total>` (`F1..Fk` + any footnotes/notes)
+- **Raw items in review report**: `<total>` (`R<N>-F1..Fk`, `R<N>-N1..Nm`)
+- **1:1 ID Parity Check**: `{raw review IDs} == {ledger primary keys}` (zero silent renumbering; any sibling items `R<N>-S*` listed separately below)
 - **Disposition Equation**:
   `fixed-now (<n1>) + confirmed-open (<n2>) + stale (<n3>) + refuted (<n4>) + accepted-design (<n5>) + design-decision (<n6>) + duplicate (<n7>) + agreed-deferrals (<n8>) == <total>`
 - **Unaccounted Items**: `0`

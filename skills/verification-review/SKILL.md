@@ -138,7 +138,11 @@ Status: PASS | PARTIAL | FAIL
 Blocking: <count>
 ```
 
-For each finding, provide all five items:
+For each finding, use a round-scoped ID (`R<N>-F1`, `R<N>-F2`, ...; and `R<N>-N1`, ...
+for non-blocking `LOW` notes/footnotes so multiple rounds never collide and
+`verification-resolve` can reuse them directly without renumbering), and provide:
+0. **Explore Ref** (the exact Explore ID and Law ID challenged: e.g. `V1 / L1`, `P1 / L2`,
+   `Verifier-Wide (L1..Lk)`, or `New` if unrecorded in the exploration report)
 1. **Claim challenged** (exact file and line in report or verifier)
 2. **Authority / checklist ID** (`VER-NNN` + primary source `file:line`, including formal
    models when present)
@@ -146,6 +150,9 @@ For each finding, provide all five items:
 4. **Evidence status**: `run`, `read from source`, or `proposed experiment`
 5. **Smallest general repair** (generator dimension, observation, model redesign, or
    ledger split — never just a pinned example)
+
+On re-review rounds (`R2+`), map every prior `R<N-1>-Fk` together with its `Explore Ref`
+to its re-check verdict and evidence.
 
 Rules for findings:
 - **Keep Defects, Doc Clarifications, and Proposals strictly separate.** A defect breaks

@@ -44,8 +44,15 @@ Before testing or editing anything, initialize `<dir>/resolve-<stem>-r<N>.md` fr
 [./templates/resolve-report-template.md](./templates/resolve-report-template.md),
 capturing every item from the raw review (do not commit it unless asked):
 
-- Assign a stable ID (`R01`, `R02`, ...) in source order to **every** item: blocking
-  findings, non-blocking findings, footnotes, capped items, and testing ideas.
+- **Reuse the raw review's round-scoped IDs verbatim** (`R<N>-F1..Fk` for findings,
+  `R<N>-N1..Nm` for `LOW` notes/footnotes) as the primary Ledger ID — **do not invent a
+  parallel third numbering sequence (`R01`, `R02`, ...)**. If a raw review left footnotes or
+  testing ideas unnumbered, assign `R<N>-N1..` in source order referencing their exact
+  section/line. For brand-new sibling bugs discovered during Step 4 neighbor search,
+  append `R<N>-S1..` with `Spawned By: R<N>-Fk`.
+- **Carry `Explore Ref` forward on every row** (`V1 / L1`, `P1 / L2`, etc., plus any
+  newly spawned Explore ID such as `spawns C1`) so Explore ↔ Review ↔ Resolve remain
+  bidirectionally traceable.
 - Preserve the reviewer's original claim and proposed repair verbatim. Do not merge
   overlapping items; cross-reference them instead.
 - Record file, line, severity, and the pinned commit SHA (`git -C <repo> rev-parse HEAD`).
@@ -170,8 +177,9 @@ items on the new commit.
 ## 7. Loss Audit (Mandatory Before Final Report)
 
 Return to the **raw review** (not a summary) and verify:
-1. Every raw item (including footnotes and non-blocking notes) appears in
-   `<dir>/resolve-<stem>-r<N>.md`.
+1. Every raw item (`R<N>-F1..Fk`, `R<N>-N1..Nm`, including footnotes and non-blocking
+   notes) appears in `<dir>/resolve-<stem>-r<N>.md` under its exact verbatim review ID
+   with `Explore Ref` preserved (1:1 ID parity, zero silent renumbering).
 2. Every item's disposition matches the actual diff and test outputs.
 3. Exact accounting holds:
    `raw_items == fixed-now + confirmed-open + stale + refuted + accepted-design + design-decision + duplicate (+ agreed_deferrals)`
@@ -185,8 +193,8 @@ Write the completed report to `<dir>/resolve-<stem>-r<N>.md` using
 Lead with any **law changes requiring developer decisions**, then report:
 - **Laws**: for each touched law, what the verifier now proves, decisive witnesses
   (RED, neighbor, mutant), why the previous verifier missed it, and any remaining limits.
-- **Ledger summary**: every `R01..RN` item with disposition, action taken, and lasting
-  value.
+- **Ledger summary**: every `R<N>-F*` / `R<N>-N*` (and any spawned `R<N>-S*`) item with
+  its `Explore Ref`, disposition, action taken, and lasting value.
 - **Reviewer calibration**: accuracy, depth, signal-to-noise, and false-positive rate of
   the review, with concrete evidence.
 - **Verification log**: separate RED results, mutant kill results, and post-repair GREEN

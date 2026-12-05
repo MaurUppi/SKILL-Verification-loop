@@ -22,16 +22,16 @@ Summarize primary authorities consulted before classifying any finding (rustdoc,
 
 ### Table A — Defects & Doc Clarifications (Breaks an Accepted Authority)
 
-| ID | Module / Symbol | Kind | Authority (`file:line` / Spec / Formal Model) | Bug-Class Closure 4-Tuple (`contract × history × path × observation`) | Minimal RED Witness (Unchanged Code) | Status |
-| --- | --- | --- | --- | --- | --- | --- |
-| **V1** | `<module> (<symbol>)` | `Defect` / `Doc Clarification` | `<exact authority citations; keep non-authority background notes separate>` | Contract: `<Law ID>`; History: `<input domain & boundary axes>`; Path: `<public API entry points>`; Observation: `<exact checked outputs/checkpoints>` | `<minimal input -> observed vs. expected>` | `<Patched copy GREEN + M01..Mk killed / Open / Merged>` |
+| ID | Law Ref | Module / Symbol | Kind | Authority (`file:line` / Spec / Formal Model) | Bug-Class Closure 4-Tuple (`contract × history × path × observation`) | Minimal RED Witness (Unchanged Code) | Review / Resolution Refs | Status |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **V1** | `L1` | `<module> (<symbol>)` | `Defect` / `Doc Clarification` | `<exact authority citations; keep non-authority background notes separate>` | Contract: `<Law ID>`; History: `<input domain & boundary axes>`; Path: `<public API entry points>`; Observation: `<exact checked outputs/checkpoints>` | `<minimal input -> observed vs. expected>` | `—` *(or `R1-F1`, `fixed-now`)* | `<Patched copy GREEN + M01..Mk killed / Open / Merged>` |
 
 ### Table B — Contract Proposals & Cleanup Notes (Tightens or Defines Unspecified Behavior)
 
-| ID | Module / Symbol | Kind | Engineering Rationale & Compatibility Cost | Bug-Class Closure 4-Tuple (`contract × history × path × observation`) | Minimal RED Witness (If Approved) | Status |
-| --- | --- | --- | --- | --- | --- | --- |
-| **P1** | `<module> (<symbol>)` | `Proposal` | Rationale: `<why>`; Cost: `<compatibility / caller impact>` | Contract: `<Law ID>`; History: `<domain>`; Path: `<entry points>`; Observation: `<checkpoints>` | `<minimal witness or "Pending developer decision">` | `<Approved (patched copy verified) / Pending decision>` |
-| **C1** | `<module:line>` | `Cleanup Note` | `<redundant attribute / dead code proven by mutation check>` | — | — | `<Recorded>` |
+| ID | Law Ref | Module / Symbol | Kind | Engineering Rationale & Compatibility Cost | Bug-Class Closure 4-Tuple (`contract × history × path × observation`) | Minimal RED Witness (If Approved) | Review / Resolution Refs | Status |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **P1** | `L2` | `<module> (<symbol>)` | `Proposal` | Rationale: `<why>`; Cost: `<compatibility / caller impact>` | Contract: `<Law ID>`; History: `<domain>`; Path: `<entry points>`; Observation: `<checkpoints>` | `<minimal witness or "Pending developer decision">` | `—` *(or `R1-F2`, `R2-N1`)* | `<Approved (patched copy verified) / Pending decision>` |
+| **C1** | `L2` | `<module:line>` | `Cleanup Note` | `<redundant attribute / dead code proven by mutation check>` | — | — | `Spawned By: R1-F2` | `<Recorded>` |
 
 ---
 
@@ -93,6 +93,6 @@ Summarize primary authorities consulted before classifying any finding (rustdoc,
 
 > `verification-review` keeps Sections 1–6 read-only to preserve the baseline for `verification-resolve`'s Step 7 Loss Audit. When invoked with "审查并更新", `verification-review` appends only one row below linking to its standalone review report.
 
-| Round | Date | Review Report | Gate Result | Resolution Ledger |
-| --- | --- | --- | --- | --- |
-| — | — | *(no reviews recorded yet)* | — | — |
+| Round | Date | Review Report | Gate Result | Review IDs & Explore Refs | Resolution Ledger & Dispositions |
+| --- | --- | --- | --- | --- | --- |
+| — | — | *(no reviews recorded yet)* | — | — | — |

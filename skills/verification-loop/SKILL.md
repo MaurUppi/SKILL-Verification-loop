@@ -63,3 +63,15 @@ Route requests to the matching stage skill (or execute the three stages in order
 5. **Blind Re-Review Before Declaring Closure**: After `verification-resolve` closes
    blocking findings, run a fresh blind `verification-review` round until `Status: PASS`
    and `Blocking: 0`.
+6. **Cross-Stage ID Traceability (No Silent Renumbering)**:
+   - `verification-explore` owns immutable primary IDs: Laws (`L1..` or module-prefixed
+     `TS1..`), Defects/Clarifications (`V1..`), Proposals (`P1..`), Cleanup Notes (`C1..`),
+     and Mutants (`M01..`).
+   - `verification-review` (Round `R<N>`) uses round-scoped IDs (`R<N>-F1..Fk` for
+     findings, `R<N>-N1..Nm` for `LOW` notes/footnotes) and MUST include an explicit
+     `Explore Ref` linking each item back to its Explore ID / Law ID (`V1 / L1`,
+     `P1 / L2`, `Verifier-Wide`, or `New`).
+   - `verification-resolve` MUST reuse the raw review's IDs (`R<N>-F*`, `R<N>-N*`)
+     verbatim as primary ledger keys — never invent a parallel third numbering sequence
+     (`R01..RN`) — while carrying `Explore Ref` forward on every row (using `R<N>-S1..`
+     only for newly discovered sibling bugs spawned during neighbor search).

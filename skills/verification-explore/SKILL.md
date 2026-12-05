@@ -198,12 +198,15 @@ By default, always write a complete exploration report to
 `<scratch>/explore-report-<slug>.md` (or the user-specified report path) following
 [./templates/explore-report-template.md](./templates/explore-report-template.md), including:
 - Authority & original-implementation cross-check summary (per project `AGENTS.md` when present)
-- **Table A — Defects & Doc Clarifications** (breaking an accepted authority, with `VER-012` 4-tuple)
-- **Table B — Contract Proposals & Cleanup Notes** (new/tightened/unspecified rules with rationale & compatibility cost)
+- Stable immutable Explore IDs anchored across the loop: Laws (`L1..` / module-prefixed),
+  **Table A — Defects & Doc Clarifications** (`V1..`, breaking an accepted authority, with
+  `VER-012` 4-tuple and `Law Ref`), and **Table B — Contract Proposals & Cleanup Notes**
+  (`P1..`, `C1..`, with rationale, compatibility cost, and `Law Ref`)
 - `VER-004` generator ablation & exclusions and the complete `VER-001`..`VER-016` checklist table
 - Persisted config/log paths (`red_run_r<N>.log`, `gap_check_<spot>.json`, `gap_check_run_r<N>.log`)
 - Confirmation that `git -C <repo> status --porcelain` is empty
 - An empty append-only **Review History Index** section ready for `verification-review`
+  (`R<N>-F*` / `R<N>-N*` references back to `V*`/`P*`/`C*`)
 
 Offer a walk-through following one caught bug, an independent blind review using
 `verification-review`, exploring another spot, or explicit authorization to merge

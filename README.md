@@ -11,7 +11,7 @@ All four skills support **model auto-invocation** (progressive disclosure / lazy
 | `verification-loop` | Three-stage router and shared contract rules | Routes to one or all three stages |
 | `verification-explore` | Read-only recon, runnable Rust probes, independent `proptest` reference models, strict `VER-006` mutation gap checks | `<scratch>/explore-report-<slug>.md` |
 | `verification-review` | Independent blind adversarial audit using `VER-001`..`VER-016` and selective Instrument Cards | Sibling `review-<stem>-r<N>.md` (+ optional append-only index row) |
-| `verification-resolve` | Reviewed-party lossless disposition ledger (`R01..RN`), bug-family closure, RED/GREEN/mutant verification, and Loss Audit | Sibling `resolve-<stem>-r<N>.md` |
+| `verification-resolve` | Reviewed-party lossless disposition ledger (reuses `R<N>-F*`/`R<N>-N*` IDs with `Explore Ref`), bug-family closure, RED/GREEN/mutant verification, and Loss Audit | Sibling `resolve-<stem>-r<N>.md` |
 
 ## Installation (`npx skills`)
 

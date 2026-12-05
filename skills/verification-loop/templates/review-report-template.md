@@ -40,23 +40,27 @@ Trace 2–3 concrete legal histories directly from primary authorities (README, 
 
 ---
 
-## 3. Findings (5 Mandatory Elements Each)
+## 3. Findings (Explore Ref + 5 Mandatory Elements Each)
 
+> Use round-scoped IDs `R<N>-F1`, `R<N>-F2`, ... (e.g. `R1-F1`, `R2-F1`) so multiple rounds never collide and `verification-resolve` can reuse them directly as primary ledger keys. Every finding MUST state `Explore Ref` linking back to the Explore item/law (`V1 / L1`, `P1 / L2`, `Verifier-Wide (L1..Lk)`, or `New`).
 > Omit or write `None (Blocking: 0)` when `Status: PASS`.
 
-### F1 — `[BLOCKING-HIGH | NON-BLOCKING-MEDIUM]` `<short title>`
+### R<N>-F1 — `[BLOCKING-HIGH | NON-BLOCKING-MEDIUM]` `<short title>`
 
+0. **Explore Ref**: `<Explore ID / Law ID, e.g. V1 / L1, P1 / L2, Verifier-Wide, or New>`
 1. **Claim challenged**: `<exact file:line in report or verifier>`
 2. **Authority / checklist ID**: `VER-<NNN>` + `<primary source file:line or formal model>`
 3. **Smallest legal witness or concrete escaping mutant**: `<exact input or single-decision code mutation>`
 4. **Evidence status**: `run` | `read from source` | `proposed experiment`
 5. **Smallest general repair**: `<generator axis, observation checkpoint, model redesign, or ledger split — never a pinned example>`
 
+*(For re-review rounds `R2+`, include a verification summary table mapping every prior `R<N-1>-Fk` + its `Explore Ref` to its re-check verdict and evidence.)*
+
 ---
 
 ## 4. Shortcut Audit & `VER-001`..`VER-016` Summary
 
-- **Shortcuts Detected**: `<None / list with finding IDs>`
+- **Shortcuts Detected**: `<None / list with R<N>-Fk IDs>`
 - **Checklist Summary**: `<N> applicable rules passed, <M> failed (<VER-NNN>), <K> N/A (<VER-NNN> with verified trigger reason)`.
 
 ---
@@ -70,4 +74,6 @@ Trace 2–3 concrete legal histories directly from primary authorities (README, 
 
 ## 6. Non-Blocking Observations (`LOW`)
 
-1. **`[LOW]`** `<file:line>`: `<observation and optional cleanup suggestion>`.
+| Note ID | Explore Ref | Location | Observation & Optional Cleanup |
+| --- | --- | --- | --- |
+| **R<N>-N1** | `<V1 / L1 or P1 / L2>` | `<file:line>` | `<observation and optional cleanup suggestion>` |
