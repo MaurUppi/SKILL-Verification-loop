@@ -51,7 +51,8 @@ SKILL-Verification-loop/
 
 `vercel-labs/skills` rejects parent-escaping symlinks when installing from local directories (`linkRoot` boundary). Therefore, shared files live in `shared/` and are materialized as real files inside each `skills/<name>/` directory by `scripts/sync_shared.py`.
 
-## Maintenance & Verification
+<details>
+<summary>Maintenance &amp; Verification</summary>
 
 After editing anything under `shared/` or `skills/`:
 
@@ -65,3 +66,9 @@ python3 scripts/sync_shared.py --check
 # 3. Validate frontmatter, relative links, zero escaping symlinks, and forbidden terms/paths
 python3 shared/scripts/validate_skill_pack.py .
 ```
+
+</details>
+
+## Acknowledgments
+
+Thanks to the upstream open-source project [TanStack/oracles](https://github.com/TanStack/oracles) for the core verification-loop ideas, instrument-card framework, and templates that inspired this Rust adaptation.

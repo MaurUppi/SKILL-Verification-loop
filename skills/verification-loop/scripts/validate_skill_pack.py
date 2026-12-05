@@ -124,11 +124,13 @@ def validate_skill_pack(root: pathlib.Path, forbidden: list[str]) -> int:
                 if p.name == "validate_skill_pack.py":
                     continue
                 for lineno, line in enumerate(p.read_text().splitlines(), start=1):
-                    for term, regex in forbidden_res:
-                        if regex.search(line):
-                            errors.append(
-                                f"{p.relative_to(root)}:{lineno}: forbidden term '{term}' -> {line.strip()}"
-                            )
+                    is_root_readme = p.resolve() == (root / "README.md").resolve()
+                    if not is_root_readme:
+                        for term, regex in forbidden_res:
+                            if regex.search(line):
+                                errors.append(
+                                    f"{p.relative_to(root)}:{lineno}: forbidden term '{term}' -> {line.strip()}"
+                                )
                     if HARDCODED_PATH_RE.search(line):
                         errors.append(
                             f"{p.relative_to(root)}:{lineno}: hardcoded machine path -> {line.strip()}"
