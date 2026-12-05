@@ -102,7 +102,7 @@ Once you explicitly approve merging verified fixes and tests into the target rep
 
 | Artifact | Role During Production Merge |
 | --- | --- |
-| `explore-report-my-api.md` | **Primary spec & merge checklist** — defines what to change (`V1`, `P1`, `P2`, optional `C1`), authorities, and RED witnesses. |
+| `explore-report-my-api.md` | **Primary spec & merge checklist** — defines what to change (`V1`, `P1`, `P2`, optional `C1`), authorities, and RED witnesses; after committing approved changes, the implementing agent updates Section 8 (and Section 9 readiness if formal verification follows). |
 | `review-report-my-api-r2.md` | **Gate sign-off & merge caveats** — confirms `Status: PASS, Blocking: 0` and lists any `R2-N*` notes to preserve when editing production files. |
 | `gap_check_my_api.json` + `tests/my_api_verifier.rs` | **Patch & test blueprints** — reference patches and `proptest` contract tests ready to adapt into the crate's `src/` and `tests/`. |
 | `review-report-*-r1.md` & `resolve-report-*-r1.md` | **Audit trail only** — no action needed during merge unless revisiting a past tradeoff. |

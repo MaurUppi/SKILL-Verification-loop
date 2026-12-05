@@ -7,6 +7,8 @@
 - **Repository Write Mode**: Read-only (`git -C <repo> status --porcelain` empty; all probes, verifiers, patched copies, mutation configs, and logs stored in `<scratch>`)
 - **Governing Rules**: `verification-explore/SKILL.md`, `./docs/checklist.md` (`VER-001`..`VER-016`), `./docs/glossary.md`, and project `AGENTS.md` (if present)
 
+> **For implementing agents:** If you are implementing or merging approved items from this report into the target repository, you MUST update **Section 8 (Implementation & Merge Record)** right after committing your changes (keeping Sections 1–7 untouched) — and update **Section 9 (`Handoff Readiness`)** to `READY` if any listed `new-model` targets were merged — before reporting completion.
+
 ---
 
 ## 1. Authority & Reference Implementation Cross-Check Summary
@@ -101,7 +103,7 @@ Summarize primary authorities consulted before classifying any finding (rustdoc,
 
 ## 8. Implementation & Merge Record (Append-Only)
 
-> Fill this section ONLY after approved fixes or doc/cleanup changes have been implemented and merged into the target repository. Leaving this section empty keeps the report cleanly in pre-merge read-only state without breaking `verification-resolve`'s Step 7 Loss Audit.
+> **Mandatory action for implementing agents after merging:** Keep this section untouched while the repository is still read-only (leaving it empty preserves pre-merge state and `verification-resolve`'s Step 7 Loss Audit). Once approved fixes or tests are implemented and committed into the target repository, the implementing agent MUST update this section (without editing Sections 1–7) before reporting completion: fill `Post-Merge Commit SHA`, `Local Verification After Merge`, and every Explore ID's final `Disposition in Repo`, `Commit SHA(s)`, and updated `file:line`. If any `new-model` row in Section 9 was merged, also update Section 9's `Handoff Readiness` to `READY` and record its fix commit SHA there.
 
 - **Target Repository**: `<abs-path-to-repo>`
 - **Target Crate**: `<crate-name>`

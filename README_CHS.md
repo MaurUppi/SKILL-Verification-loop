@@ -102,7 +102,7 @@ npx skills add MaurUppi/SKILL-Verification-loop --list
 
 | 产物文件 | 合入生产阶段的用途 |
 | --- | --- |
-| `explore-report-my-api.md` | **主规格与待合入清单（主入口）** — 写 TDD Ticket 和 PR 说明的依据，列出全部待合入改动（`V1`、`P1`、`P2`、可选 `C1`）、权威依据与最小 RED 反例。 |
+| `explore-report-my-api.md` | **主规格与待合入清单（主入口）** — 写 TDD Ticket 和 PR 说明的依据，列出全部待合入改动（`V1`、`P1`、`P2`、可选 `C1`）、权威依据与最小 RED 反例；合入提交后由实施代理回填第 8 节（若后续衔接形式化验证则同步更新第 9 节就绪状态）。 |
 | `review-report-my-api-r2.md` | **终审放行门禁与合入注意事项** — 证明已 `Status: PASS, Blocking: 0`，并提示合入时需保留的 `R2-N*` 细节。 |
 | `gap_check_my_api.json` + `tests/my_api_verifier.rs` | **补丁与测试代码蓝本** — 分别提供已验证的最小生产补丁参考和可迁入 `tests/` 的 `proptest` 契约测试。 |
 | `review-report-*-r1.md` 与 `resolve-report-*-r1.md` | **历史过程审计记录** — 合入阶段无需按其派活，仅在回查某项取舍原因时查阅。 |
