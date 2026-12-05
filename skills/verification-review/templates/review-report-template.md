@@ -1,0 +1,73 @@
+Status: PASS | PARTIAL | FAIL
+Blocking: <count>
+
+# Verification Review Report: `<target-report-or-spot>` (`R<N>`)
+
+- **Date**: `<YYYY-MM-DD>`
+- **Reviewed Artifact**: `<abs-path-to-report-or-verifier>`
+- **Pinned Repository Commit SHA**: `<full-git-sha>`
+- **Reviewer Mode**: `Independent Blind Review` / `Self-Critique`
+- **Read-Only Guard**:
+  - Before review: `git -C <repo> rev-parse HEAD` = `<sha>`, `git -C <repo> status --porcelain` = `<state>`
+  - After review: identical (`0` unauthorized file changes)
+  - Compile / Lint hygiene: `cargo test --no-run` clean (`0` warnings, `0` `#[allow(...)]` / `#[ignore]` / silent `prop_assume!`)
+
+---
+
+## 1. Selected Instrument Cards & Rationale
+
+Select only cards from `./docs/instruments/` matching the actual uncertainty (do not run all six mechanically):
+
+1. **`<card-name>.md`**: `<why this card matches the real uncertainty here>`.
+2. **`<card-name>.md`**: `<why this card matches the real uncertainty here>`.
+
+---
+
+## 2. Independent Observation Rebuilds
+
+Trace 2–3 concrete legal histories directly from primary authorities (README, rustdoc, protocol spec, existing tests, TLA+/Lean 4/Kani models) without trusting report summaries:
+
+1. **History 1 (`<Law ID>`)**:
+   - Primary authority: `<file:line>`
+   - Contract-predicted observation: `<exact output>`
+   - Traced verifier path: generator (`<fn>`) -> driver (`<fn>`) -> model (`<fn>`) -> assertion (`<checkpoint>`)
+   - Verdict: `<Matches / Gap found -> F1>`
+2. **History 2 (`<Law ID>`)**:
+   - Primary authority: `<file:line>`
+   - Contract-predicted observation: `<exact output>`
+   - Traced verifier path: generator (`<fn>`) -> driver (`<fn>`) -> model (`<fn>`) -> assertion (`<checkpoint>`)
+   - Verdict: `<Matches / Gap found -> F2>`
+
+---
+
+## 3. Findings (5 Mandatory Elements Each)
+
+> Omit or write `None (Blocking: 0)` when `Status: PASS`.
+
+### F1 — `[BLOCKING-HIGH | NON-BLOCKING-MEDIUM]` `<short title>`
+
+1. **Claim challenged**: `<exact file:line in report or verifier>`
+2. **Authority / checklist ID**: `VER-<NNN>` + `<primary source file:line or formal model>`
+3. **Smallest legal witness or concrete escaping mutant**: `<exact input or single-decision code mutation>`
+4. **Evidence status**: `run` | `read from source` | `proposed experiment`
+5. **Smallest general repair**: `<generator axis, observation checkpoint, model redesign, or ledger split — never a pinned example>`
+
+---
+
+## 4. Shortcut Audit & `VER-001`..`VER-016` Summary
+
+- **Shortcuts Detected**: `<None / list with finding IDs>`
+- **Checklist Summary**: `<N> applicable rules passed, <M> failed (<VER-NNN>), <K> N/A (<VER-NNN> with verified trigger reason)`.
+
+---
+
+## 5. Mutation Evidence Audit & Residual Escaping Mutants
+
+- **Script & Baseline Verification**: `<verified patched copy diff, GREEN baseline, count == 1, --test-threads=1, timeout, .proptest-regressions cleanliness, exact killed_by tags>`
+- **Residual Escaping Mutant Scan**: `<concrete candidate single-decision mutants checked across owned fields/branches and whether existing checkpoints kill them>`.
+
+---
+
+## 6. Non-Blocking Observations (`LOW`)
+
+1. **`[LOW]`** `<file:line>`: `<observation and optional cleanup suggestion>`.

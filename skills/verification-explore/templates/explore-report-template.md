@@ -1,0 +1,98 @@
+# Reference-Verifier Exploration Report: `<target-api-or-module>`
+
+- **Date**: `<YYYY-MM-DD>` (`R<N>`)
+- **Target Repository**: `<abs-path-to-repo>`
+- **Pinned Commit SHA**: `<full-git-sha>`
+- **Owned Public API / Spot**: `<crate::path::TypeOrFn>`
+- **Repository Write Mode**: Read-only (`git -C <repo> status --porcelain` empty; all probes, verifiers, patched copies, mutation configs, and logs stored in `<scratch>`)
+- **Governing Rules**: `verification-explore/SKILL.md`, `./docs/checklist.md` (`VER-001`..`VER-016`), `./docs/glossary.md`, and project `AGENTS.md` (if present)
+
+---
+
+## 1. Authority & Reference Implementation Cross-Check Summary
+
+Summarize primary authorities consulted before classifying any finding (rustdoc, README, protocol spec / RFC, existing tests, formal models in TLA+/Lean 4/Kani, and original reference implementation evidence when applicable):
+
+1. **<Topic / Behavior 1>**: `<primary source file:line or spec section>` — `<concise observed fact vs. contract obligation>`.
+2. **<Topic / Behavior 2>**: `<primary source file:line or spec section>` — `<concise observed fact vs. contract obligation>`.
+
+---
+
+## 2. Split Findings Ledger (`VER-012`: Defects vs. Proposals Strictly Separate)
+
+### Table A — Defects & Doc Clarifications (Breaks an Accepted Authority)
+
+| ID | Module / Symbol | Kind | Authority (`file:line` / Spec / Formal Model) | Bug-Class Closure 4-Tuple (`contract × history × path × observation`) | Minimal RED Witness (Unchanged Code) | Status |
+| --- | --- | --- | --- | --- | --- | --- |
+| **V1** | `<module> (<symbol>)` | `Defect` / `Doc Clarification` | `<exact authority citations; keep non-authority background notes separate>` | Contract: `<Law ID>`; History: `<input domain & boundary axes>`; Path: `<public API entry points>`; Observation: `<exact checked outputs/checkpoints>` | `<minimal input -> observed vs. expected>` | `<Patched copy GREEN + M01..Mk killed / Open / Merged>` |
+
+### Table B — Contract Proposals & Cleanup Notes (Tightens or Defines Unspecified Behavior)
+
+| ID | Module / Symbol | Kind | Engineering Rationale & Compatibility Cost | Bug-Class Closure 4-Tuple (`contract × history × path × observation`) | Minimal RED Witness (If Approved) | Status |
+| --- | --- | --- | --- | --- | --- | --- |
+| **P1** | `<module> (<symbol>)` | `Proposal` | Rationale: `<why>`; Cost: `<compatibility / caller impact>` | Contract: `<Law ID>`; History: `<domain>`; Path: `<entry points>`; Observation: `<checkpoints>` | `<minimal witness or "Pending developer decision">` | `<Approved (patched copy verified) / Pending decision>` |
+| **C1** | `<module:line>` | `Cleanup Note` | `<redundant attribute / dead code proven by mutation check>` | — | — | `<Recorded>` |
+
+---
+
+## 3. Adopted Laws, Open Design Questions & Explicit `Limits`
+
+- **Adopted Laws**:
+  - `L1` (`<name>`): For every `<domain>`, `<promise>` (Authority: `<citation>`).
+  - `L2` (`<name>`): For every `<domain>`, `<promise>` (Authority: `<citation>`).
+- **Open Design Questions** (kept outside laws until settled):
+  - `Q1`: `<rival readings, caller impact, recommended choice>` (or `None`).
+- **Explicit `Limits`**:
+  - `<exact excluded domain/regime and verified reason>`.
+
+---
+
+## 4. `VER-004` Generator Ablation & Explicit Exclusions
+
+- **`L1` Generator Axes**: `<each dimension and what defect class disappears if removed>`.
+- **`L2` Generator Axes**: `<each dimension and what defect class disappears if removed>`.
+- **Explicit Exclusions**: `<any narrowed domain with empirical probe justification and link to Limits>`.
+
+---
+
+## 5. `VER-001`..`VER-016` Checklist Accounting (`VER-012`)
+
+| ID | Verdict | Verification Basis |
+| --- | --- | --- |
+| **VER-001** | `PASS` / `N/A` | `<authority citations, Owns, Limits>` |
+| **VER-002** | `PASS` / `N/A` | `<independent model representation; zero SUT reads>` |
+| **VER-003** | `PASS` / `N/A` | `<prose matches executable laws; zero ghost laws>` |
+| **VER-004** | `PASS` / `N/A` | `<generator coverage, ablation, explicit exclusions>` |
+| **VER-005** | `PASS` / `N/A` | `<every promised observation checked at every checkpoint>` |
+| **VER-006** | `PASS` / `N/A` | `<killed=K/N, gaps=0, non_kills=0; strict classification & regression guard>` |
+| **VER-007** | `PASS` / `N/A` | `<separate proptest case budgets; regression seed location>` |
+| **VER-008** | `PASS` / `N/A` | `<stateful model distinction check or N/A reason>` |
+| **VER-009** | `PASS` / `N/A` | `<glossary & crate terminology alignment>` |
+| **VER-010** | `PASS` / `N/A` | `<diagnostic checkpoint tags + cleanup in finally>` |
+| **VER-011** | `PASS` / `N/A` | `<independent second view / non-isomorphic check>` |
+| **VER-012** | `PASS` / `N/A` | `<Table A/B split, 4-tuple closure, checklist table present>` |
+| **VER-013** | `PASS` / `N/A` | `<two-sided boundary witnesses for every threshold>` |
+| **VER-014** | `PASS` / `N/A` | `<no mock cited as live hardware/peer evidence, or N/A>` |
+| **VER-015** | `PASS` / `N/A` | `<declared regimes forced by constructed reach witnesses>` |
+| **VER-016** | `PASS` / `N/A` | `<zero hardcoded unit tests in verifier file; shared model path>` |
+
+---
+
+## 6. Reproducible Artifacts & Evidence Inventory
+
+- **Probes**: `<scratch>/src/bin/probe_<spot>.rs`
+- **Reference-Model Verifier**: `<scratch>/tests/<spot>_verifier.rs`
+- **RED Run Log (Unchanged Repo)**: `<scratch>/red_run_r<N>.log`
+- **Mutation Config**: `<scratch>/gap_check_<spot>.json` (executed via `./scripts/run_rust_gap_check.py --config <scratch>/gap_check_<spot>.json`)
+- **GREEN & Mutation Gap-Check Log**: `<scratch>/gap_check_run_r<N>.log`
+- **Repository Cleanliness Check**: `git -C <repo> status --porcelain` -> `<empty / authorized paths only>`
+
+---
+
+## 7. Review History Index (Append-Only)
+
+> `verification-review` keeps Sections 1–6 read-only to preserve the baseline for `verification-resolve`'s Step 7 Loss Audit. When invoked with "审查并更新", `verification-review` appends only one row below linking to its standalone review report.
+
+| Round | Date | Review Report | Gate Result | Resolution Ledger |
+| --- | --- | --- | --- | --- |
+| — | — | *(no reviews recorded yet)* | — | — |
