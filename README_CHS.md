@@ -48,51 +48,51 @@ npx skills add MaurUppi/SKILL-Verification-loop --list
 
 ## 使用示例（端到端闭环）
 
-既可以用自然语言描述需求让模型自动激活对应技能，也可以显式调用斜杠命令。以下以 Rust crate 中一个验证目标（`<slug> = tail-and-status`）为例，展示从只读探索到合入生产代码的完整闭环：
+既可以用自然语言描述需求让模型自动激活对应技能，也可以显式调用斜杠命令。以下以 Rust crate 中一个验证目标（`<slug> = my-api`）为例，展示从只读探索到合入生产代码的完整闭环：
 
 ### 1. 探索与建模（`verification-explore`）
 
 ```text
-/verification-explore 分析当前代码库，验证时间计算与状态序列化公开 API
+/verification-explore 分析当前代码库并验证公开 API 契约
 ```
 
 - 在保持目标仓库只读的前提下，编写探针、构建独立 `proptest` 参考模型、在临时副本上验证最小修复，并执行严格 `VER-006` 变异缺口检查。
-- **产出**（位于 `<scratch>/verify-tail-and-status/`）：
-  - `explore-report-tail-and-status.md` — 主台账（记录 `V1`、`P1`、`P2` 与定律 `TS1`–`TS4`）
-  - `tests/tail_and_status_verifier.rs` — `proptest` 参考模型验证器
-  - `gap_check_tail_and_status.json` — 持久化的变异检查与最小补丁配置
+- **产出**（位于 `<scratch>/verify-my-api/`）：
+  - `explore-report-my-api.md` — 主台账（记录 `V1`、`P1`、`P2` 与定律 `L1`–`L4`）
+  - `tests/my_api_verifier.rs` — `proptest` 参考模型验证器
+  - `gap_check_my_api.json` — 持久化的变异检查与最小补丁配置
 
 ### 2. 第一轮独立盲审（`verification-review`）
 
 ```text
-/verification-review 审查并更新 <scratch>/verify-tail-and-status/explore-report-tail-and-status.md
+/verification-review 审查并更新 <scratch>/verify-my-api/explore-report-my-api.md
 ```
 
 - 按 `VER-001`..`VER-016` 与按需选用的 Instrument Cards 只读审查验证器和报告。
 - **产出**：
-  - `review-report-tail-and-status-r1.md`（`Status: FAIL`、`Blocking: 5`，发现项编号 `R1-F1`–`R1-F7`，每条均标注 `Explore Ref`，如 `P1 / TS2`）
-  - 仅在 `explore-report-tail-and-status.md` 末尾的 **Review History Index** 追加一行索引（不改动第 1–6 节原文）。
+  - `review-report-my-api-r1.md`（`Status: FAIL`、`Blocking: N`，发现项编号 `R1-F1`–`R1-Fk`，每条均标注 `Explore Ref`，如 `P1 / L2`）
+  - 仅在 `explore-report-my-api.md` 末尾的 **Review History Index** 追加一行索引（不改动第 1–6 节原文）。
 
 ### 3. 受审方无损处置（`verification-resolve`）
 
 ```text
-/verification-resolve 解决 <scratch>/verify-tail-and-status/explore-report-tail-and-status.md
+/verification-resolve 解决 <scratch>/verify-my-api/explore-report-my-api.md
 ```
 
-- 自动定位关联的最新评审报告（`review-report-tail-and-status-r1.md`），在临时验证区修复全部执行缺口与整类缺陷，完成 RED → GREEN → `23/23` 变异全杀闭环。
+- 自动定位关联的最新评审报告（`review-report-my-api-r1.md`），在临时验证区修复全部执行缺口与整类缺陷，完成 RED → GREEN → 100% 变异全杀闭环（`gaps = 0`、`non_kills = 0`）。
 - **产出**：
-  - `resolve-report-tail-and-status-r1.md` — 直接沿用 `R1-F1`–`R1-F7` 为台账主键并保留 `Explore Ref`，记录派生清理项（`C1`），完成 1:1 Step 7 失落审计。
+  - `resolve-report-my-api-r1.md` — 直接沿用 `R1-F1`–`R1-Fk` 为台账主键并保留 `Explore Ref`，记录派生清理项（`C1`），完成 1:1 Step 7 失落审计。
 
 ### 4. 第二轮独立复审（`verification-review`）
 
 ```text
-/verification-review 审查并更新 <scratch>/verify-tail-and-status/explore-report-tail-and-status.md
+/verification-review 审查并更新 <scratch>/verify-my-api/explore-report-my-api.md
 ```
 
-- 独立盲审复核全部 `R1-F1`–`R1-F7` 修复，并排查残留逃逸变异。
+- 独立盲审复核全部 `R1-F1`–`R1-Fk` 修复，并排查残留逃逸变异。
 - **产出**：
-  - `review-report-tail-and-status-r2.md`（`Status: PASS`、`Blocking: 0`，附非阻塞注记 `R2-N1`–`R2-N3`）
-  - 在 `explore-report-tail-and-status.md` 末尾追加 R2 `PASS` 索引行。
+  - `review-report-my-api-r2.md`（`Status: PASS`、`Blocking: 0`，附非阻塞注记 `R2-N1`–`R2-Nm`）
+  - 在 `explore-report-my-api.md` 末尾追加 R2 `PASS` 索引行。
 
 ### 5. 合入生产代码与测试时分别看哪份文件
 
@@ -100,9 +100,9 @@ npx skills add MaurUppi/SKILL-Verification-loop --list
 
 | 产物文件 | 合入生产阶段的用途 |
 | --- | --- |
-| `explore-report-tail-and-status.md` | **主规格与待合入清单（主入口）** — 写 TDD Ticket 和 PR 说明的依据，列出全部待合入改动（`V1`、`P1`、`P2`、可选 `C1`）、权威依据与最小 RED 反例。 |
-| `review-report-tail-and-status-r2.md` | **终审放行门禁与合入注意事项** — 证明已 `Status: PASS, Blocking: 0`，并提示合入时需保留的 `R2-N*` 细节。 |
-| `gap_check_tail_and_status.json` + `tests/tail_and_status_verifier.rs` | **补丁与测试代码蓝本** — 分别提供已验证的最小生产补丁参考和可迁入 `tests/` 的 `proptest` 契约测试。 |
+| `explore-report-my-api.md` | **主规格与待合入清单（主入口）** — 写 TDD Ticket 和 PR 说明的依据，列出全部待合入改动（`V1`、`P1`、`P2`、可选 `C1`）、权威依据与最小 RED 反例。 |
+| `review-report-my-api-r2.md` | **终审放行门禁与合入注意事项** — 证明已 `Status: PASS, Blocking: 0`，并提示合入时需保留的 `R2-N*` 细节。 |
+| `gap_check_my_api.json` + `tests/my_api_verifier.rs` | **补丁与测试代码蓝本** — 分别提供已验证的最小生产补丁参考和可迁入 `tests/` 的 `proptest` 契约测试。 |
 | `review-report-*-r1.md` 与 `resolve-report-*-r1.md` | **历史过程审计记录** — 合入阶段无需按其派活，仅在回查某项取舍原因时查阅。 |
 
 ## 仓库结构与单一事实来源
