@@ -41,8 +41,10 @@ Route requests to the matching stage skill (or execute the three stages in order
 | Stage | Skill | Trigger Intent / Example Prompt | Default Output Artifact |
 | --- | --- | --- | --- |
 | 1. Explore | `verification-explore` | Find hidden Rust API bugs, build a `proptest` reference verifier, or run `/verification-explore 分析当前代码库` | `<scratch>/explore-report-<slug>.md` (from `./templates/explore-report-template.md`) |
-| 2. Review | `verification-review` | Audit a verifier, mutation check, or report, or run `/verification-review 审查并更新 path/to/report-XYZ.md` | Sibling `<dir>/review-<stem>-r<N>.md` (from `./templates/review-report-template.md`) + append-only index row in `report-XYZ.md` |
-| 3. Resolve | `verification-resolve` | Triage review findings and close bug families, or run `/verification-resolve 解决 path/to/report-XYZ.md` | Sibling `<dir>/resolve-<stem>-r<N>.md` (from `./templates/resolve-report-template.md`) |
+| 2. Review | `verification-review` | Audit a verifier, mutation check, or report, or run `/verification-review 审查并更新 path/to/explore-report-<slug>.md` | Sibling `<dir>/review-report-<slug>-r<N>.md` (from `./templates/review-report-template.md`) + append-only index row in the explored report |
+| 3. Resolve | `verification-resolve` | Triage review findings and close bug families, or run `/verification-resolve 解决 path/to/explore-report-<slug>.md` | Sibling `<dir>/resolve-report-<slug>-r<N>.md` (from `./templates/resolve-report-template.md`) |
+
+*Slug derivation rule*: strip any leading `explore-report-`, `review-report-`, `resolve-report-`, or `report-` prefix (and trailing `-r<N>`) from the input report filename stem to recover `<slug>`, ensuring clean symmetric names across all three stages.
 
 ## Core Non-Negotiables Across All Stages
 

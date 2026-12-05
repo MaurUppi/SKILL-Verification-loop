@@ -27,20 +27,23 @@ approves modifying it (otherwise execute RED/GREEN/mutant closure on
 
 ## Input Resolution & Default Output Report
 
-- If invoked as `/verification-resolve 解决 path/to/report-XYZ.md`:
-  - If `path/to/report-XYZ.md` is an exploration report, locate the latest review report
-    linked in its **Review History Index** (or sibling `review-*.md`). If no review report
-    exists yet, inform the user and recommend running `verification-review` first.
-  - If `path/to/report-XYZ.md` is already a review report, use it directly as the raw
-    review input.
+- Derive `<slug>` from the input report filename stem by stripping any leading
+  `explore-report-`, `review-report-`, `resolve-report-`, or `report-` prefix (and any
+  trailing `-r<N>`).
+- If invoked as `/verification-resolve 解决 path/to/explore-report-<slug>.md` (or with any
+  exploration report path):
+  - Locate the latest review report linked in its **Review History Index** (or sibling
+    `review-report-<slug>-r*.md` / `review-*.md`). If no review report exists yet, inform
+    the user and recommend running `verification-review` first.
+  - If the input path is already a review report, use it directly as the raw review input.
 - Write the default combined ledger and resolution report to
-  `<dir>/resolve-<stem>-r<N>.md` (or `<scratch>/resolve-report-<slug>-r<N>.md` if no
-  report directory was given) following
+  `<dir>/resolve-report-<slug>-r<N>.md` (or `<scratch>/resolve-report-<slug>-r<N>.md` if
+  no report directory was given) following
   [./templates/resolve-report-template.md](./templates/resolve-report-template.md).
 
 ## 1. Write a Lossless Append-Only Ledger First
 
-Before testing or editing anything, initialize `<dir>/resolve-<stem>-r<N>.md` from
+Before testing or editing anything, initialize `<dir>/resolve-report-<slug>-r<N>.md` from
 [./templates/resolve-report-template.md](./templates/resolve-report-template.md),
 capturing every item from the raw review (do not commit it unless asked):
 
@@ -178,8 +181,8 @@ items on the new commit.
 
 Return to the **raw review** (not a summary) and verify:
 1. Every raw item (`R<N>-F1..Fk`, `R<N>-N1..Nm`, including footnotes and non-blocking
-   notes) appears in `<dir>/resolve-<stem>-r<N>.md` under its exact verbatim review ID
-   with `Explore Ref` preserved (1:1 ID parity, zero silent renumbering).
+   notes) appears in `<dir>/resolve-report-<slug>-r<N>.md` under its exact verbatim review
+   ID with `Explore Ref` preserved (1:1 ID parity, zero silent renumbering).
 2. Every item's disposition matches the actual diff and test outputs.
 3. Exact accounting holds:
    `raw_items == fixed-now + confirmed-open + stale + refuted + accepted-design + design-decision + duplicate (+ agreed_deferrals)`
@@ -188,7 +191,7 @@ Return to the **raw review** (not a summary) and verify:
 
 ## 8. Final Resolution Report (Default Output)
 
-Write the completed report to `<dir>/resolve-<stem>-r<N>.md` using
+Write the completed report to `<dir>/resolve-report-<slug>-r<N>.md` using
 [./templates/resolve-report-template.md](./templates/resolve-report-template.md).
 Lead with any **law changes requiring developer decisions**, then report:
 - **Laws**: for each touched law, what the verifier now proves, decisive witnesses

@@ -116,20 +116,22 @@ Ask of every model and grammar:
 has not seen the author's preferred verdict. Label any self-review explicitly as a
 self-critique.
 
-## 5. Report Format & Handling `审查并更新 path/to/report-XYZ.md`
+## 5. Report Format & Handling `审查并更新 path/to/explore-report-<slug>.md`
 
-Write the standalone review report to `<dir>/review-<stem>-r<N>.md` (next to the reviewed
-report, incrementing `N` per round) using
-[./templates/review-report-template.md](./templates/review-report-template.md).
+Derive `<slug>` from the target report filename stem by stripping any leading
+`explore-report-`, `review-report-`, `resolve-report-`, or `report-` prefix (and any
+trailing `-r<N>`). Write the standalone review report to
+`<dir>/review-report-<slug>-r<N>.md` (next to the reviewed report, incrementing `N` per
+round) using [./templates/review-report-template.md](./templates/review-report-template.md).
 
 **Preserving the Loss Audit Baseline when "更新" is requested**:
-- Never overwrite or edit Sections 1–6 (original claims, tables, or evidence) of
-  `path/to/report-XYZ.md` during a review; `verification-resolve` requires the unedited
+- Never overwrite or edit Sections 1–6 (original claims, tables, or evidence) of the
+  target exploration report during a review; `verification-resolve` requires the unedited
   report and standalone review report for its Step 7 Loss Audit.
-- When the user explicitly asks to "审查并更新 `path/to/report-XYZ.md`", append **only**
-  one row to the **Review History Index** table at the end of `path/to/report-XYZ.md`
-  linking to `<dir>/review-<stem>-r<N>.md` with the gate result (`PASS`/`PARTIAL`/`FAIL`
-  and `Blocking: <count>`). Leave the target repository strictly read-only.
+- When the user explicitly asks to "审查并更新 `<report-path>`", append **only** one row
+  to the **Review History Index** table at the end of `<report-path>` linking to
+  `<dir>/review-report-<slug>-r<N>.md` with the gate result (`PASS`/`PARTIAL`/`FAIL` and
+  `Blocking: <count>`). Leave the target repository strictly read-only.
 
 Begin every review report with explicit gate lines:
 

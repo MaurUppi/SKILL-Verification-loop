@@ -3,8 +3,8 @@
 **Use when:** a model, reference verifier, or proposed law needs a concrete adversarial
 challenge.
 
-**Inputs:** one artifact or candidate (`report.md`, `tests/*_verifier.rs`, or a proposed
-law), its authorities (rustdoc, README, protocol spec, formal models such as
+**Inputs:** one artifact or candidate (`explore-report-<slug>.md`, `tests/*_verifier.rs`,
+or a proposed law), its authorities (rustdoc, README, protocol spec, formal models such as
 TLA+/Lean 4/Kani, existing tests), claimed domain, and success criterion. Prefer a fresh
 blind reviewer that has not seen the author's desired verdict. Without that separation,
 label the output a self-critique rather than independent validation.
