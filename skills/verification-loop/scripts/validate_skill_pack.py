@@ -124,7 +124,7 @@ def validate_skill_pack(root: pathlib.Path, forbidden: list[str]) -> int:
                 if p.name == "validate_skill_pack.py":
                     continue
                 for lineno, line in enumerate(p.read_text().splitlines(), start=1):
-                    is_root_readme = p.resolve() == (root / "README.md").resolve()
+                    is_root_readme = p.parent.resolve() == root and p.name.startswith("README")
                     if not is_root_readme:
                         for term, regex in forbidden_res:
                             if regex.search(line):

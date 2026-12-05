@@ -1,5 +1,7 @@
 # Verification loop
 
+English | [简体中文](./README_CHS.md)
+
 A closed-loop, read-only-by-default Rust reference-model verification skill pack compatible with [vercel-labs/skills](https://github.com/vercel-labs/skills) (`npx skills`).
 
 All four skills support **model auto-invocation** (progressive disclosure / lazy loading) as well as explicit user invocation.
@@ -49,6 +51,8 @@ npx skills add MaurUppi/SKILL-Verification-loop --list
 ```text
 SKILL-Verification-loop/
 ├── README.md
+├── README_CHS.md
+├── LICENSE
 ├── shared/                      # Single Source of Truth (edit shared docs/scripts/templates here)
 │   ├── docs/                    # checklist.md (VER-001..VER-016), glossary.md, instruments/*.md
 │   ├── scripts/                 # run_rust_gap_check.py, validate_skill_pack.py
