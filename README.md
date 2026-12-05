@@ -85,3 +85,7 @@ python3 shared/scripts/validate_skill_pack.py .
 ## Acknowledgments
 
 Thanks to the upstream open-source project [TanStack/oracles](https://github.com/TanStack/oracles) for the core verification-loop ideas, instrument-card framework, and templates that inspired this Rust adaptation.
+
+## License
+
+This project is licensed under the [MIT License](./LICENSE).
