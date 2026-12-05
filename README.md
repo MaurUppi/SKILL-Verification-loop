@@ -46,6 +46,65 @@ npx skills add /path/to/SKILL-Verification-loop -g -s '*' -y
 npx skills add MaurUppi/SKILL-Verification-loop --list
 ```
 
+## How to Use (End-to-End Example)
+
+You can trigger any stage either by describing your intent in natural language (the model loads the matching skill automatically) or by invoking its slash command explicitly. Below is a complete read-only verification loop for a Rust crate spot (`<slug> = tail-and-status`), ending with handoff to production merge:
+
+### 1. Explore (`verification-explore`)
+
+```text
+/verification-explore Explore this Rust crate and verify its timing calculation and transport-status serialization APIs
+```
+
+- Runs probes, builds an independent `proptest` reference verifier, verifies minimal fixes on a temporary crate copy, and runs a strict `VER-006` mutation gap check while keeping the target repository read-only.
+- **Outputs** (in `<scratch>/verify-tail-and-status/`):
+  - `explore-report-tail-and-status.md` — primary ledger (`V1`, `P1`, `P2`, `TS1`–`TS4`)
+  - `tests/tail_and_status_verifier.rs` — `proptest` reference-model verifier
+  - `gap_check_tail_and_status.json` — persisted mutation & minimal-patch config
+
+### 2. Independent Blind Review — Round 1 (`verification-review`)
+
+```text
+/verification-review 审查并更新 <scratch>/verify-tail-and-status/explore-report-tail-and-status.md
+```
+
+- Audits the verifier and report read-only against `VER-001`..`VER-016` and selective Instrument Cards.
+- **Outputs**:
+  - `review-report-tail-and-status-r1.md` (`Status: FAIL`, `Blocking: 5`, findings `R1-F1`–`R1-F7` each tagged with `Explore Ref`, e.g. `P1 / TS2`)
+  - Appends one index row to the **Review History Index** at the bottom of `explore-report-tail-and-status.md` (without editing Sections 1–6).
+
+### 3. Reviewed-Party Resolution (`verification-resolve`)
+
+```text
+/verification-resolve 解决 <scratch>/verify-tail-and-status/explore-report-tail-and-status.md
+```
+
+- Auto-locates the latest linked review report (`review-report-tail-and-status-r1.md`), fixes every enforcement gap and bug family on the scratch verifier/copy, and verifies RED → GREEN → `23/23` mutant kills.
+- **Outputs**:
+  - `resolve-report-tail-and-status-r1.md` — reuses `R1-F1`–`R1-F7` verbatim as primary keys (with `Explore Ref`), records any spawned cleanup note (`C1`), and completes the 1:1 Step 7 Loss Audit.
+
+### 4. Independent Blind Re-Review — Round 2 (`verification-review`)
+
+```text
+/verification-review 审查并更新 <scratch>/verify-tail-and-status/explore-report-tail-and-status.md
+```
+
+- Re-checks every `R1-F1`–`R1-F7` item blindly and scans for residual escaping mutants.
+- **Outputs**:
+  - `review-report-tail-and-status-r2.md` (`Status: PASS`, `Blocking: 0`, plus optional non-blocking notes `R2-N1`–`R2-N3`)
+  - Appends the R2 `PASS` row to `explore-report-tail-and-status.md`.
+
+### 5. Which File to Use When Merging into Production
+
+Once you explicitly approve merging verified fixes and tests into the target repository:
+
+| Artifact | Role During Production Merge |
+| --- | --- |
+| `explore-report-tail-and-status.md` | **Primary spec & merge checklist** — defines what to change (`V1`, `P1`, `P2`, optional `C1`), authorities, and RED witnesses. |
+| `review-report-tail-and-status-r2.md` | **Gate sign-off & merge caveats** — confirms `Status: PASS, Blocking: 0` and lists any `R2-N*` notes to preserve when editing production files. |
+| `gap_check_tail_and_status.json` + `tests/tail_and_status_verifier.rs` | **Patch & test blueprints** — reference patches and `proptest` contract tests ready to adapt into the crate's `src/` and `tests/`. |
+| `review-report-*-r1.md` & `resolve-report-*-r1.md` | **Audit trail only** — no action needed during merge unless revisiting a past tradeoff. |
+
 ## Repository Structure & Single Source of Truth
 
 ```text
