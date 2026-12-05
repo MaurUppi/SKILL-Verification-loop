@@ -48,12 +48,14 @@ npx skills add MaurUppi/SKILL-Verification-loop --list
 
 ## How to Use (End-to-End Example)
 
-You can trigger any stage either by describing your intent in natural language (the model loads the matching skill automatically) or by invoking its slash command explicitly. Below is a complete read-only verification loop for a target spot (`<slug> = my-api`), ending with handoff to production merge:
+You can trigger any stage either by describing your intent in natural language (the model loads the matching skill automatically) or by invoking its slash command explicitly. `<scratch>` is any writable directory outside the target repository — you can specify it explicitly as `path/to/folder` in your prompt (e.g. `output to path/to/folder`) or configure `$VERIFICATION_SCRATCH_DIR`.
+
+Below is a complete read-only verification loop for a target spot (`<slug> = my-api`), ending with handoff to production merge:
 
 ### 1. Explore (`verification-explore`)
 
 ```text
-/verification-explore Explore this Rust repository and verify its public API contracts
+/verification-explore Explore this Rust repository and verify its public API contracts (scratch: path/to/folder)
 ```
 
 - Runs probes, builds an independent `proptest` reference verifier, verifies minimal fixes on a temporary crate copy, and runs a strict `VER-006` mutation gap check while keeping the target repository read-only.

@@ -48,12 +48,14 @@ npx skills add MaurUppi/SKILL-Verification-loop --list
 
 ## 使用示例（端到端闭环）
 
-既可以用自然语言描述需求让模型自动激活对应技能，也可以显式调用斜杠命令。以下以 Rust crate 中一个验证目标（`<slug> = my-api`）为例，展示从只读探索到合入生产代码的完整闭环：
+既可以用自然语言描述需求让模型自动激活对应技能，也可以显式调用斜杠命令。`<scratch>` 是目标仓库之外的任意可写目录，可以在提示词中直接显式指定为 `path/to/folder`（例如“输出到 `path/to/folder`”），或通过环境变量 `$VERIFICATION_SCRATCH_DIR` 配置。
+
+以下以 Rust crate 中一个验证目标（`<slug> = my-api`）为例，展示从只读探索到合入生产代码的完整闭环：
 
 ### 1. 探索与建模（`verification-explore`）
 
 ```text
-/verification-explore 分析当前代码库并验证公开 API 契约
+/verification-explore 分析当前代码库并验证公开 API 契约，输出到 path/to/folder
 ```
 
 - 在保持目标仓库只读的前提下，编写探针、构建独立 `proptest` 参考模型、在临时副本上验证最小修复，并执行严格 `VER-006` 变异缺口检查。

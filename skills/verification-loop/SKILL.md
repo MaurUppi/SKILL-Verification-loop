@@ -51,8 +51,9 @@ Route requests to the matching stage skill (or execute the three stages in order
 1. **Read-Only Repository by Default**: Never modify the target repository until the
    developer explicitly approves merging fixes or tests. Store all harnesses, temporary
    crate copies, `CARGO_TARGET_DIR`, mutation configs, and reports under `<scratch>`
-   (a writable directory outside the target repository, honoring workspace scratch rules
-   or `$VERIFICATION_SCRATCH_DIR` if configured).
+   (a writable directory outside the target repository — explicitly specified by the user
+   as `path/to/folder`, configured via `$VERIFICATION_SCRATCH_DIR`, or following workspace
+   scratch rules).
 2. **Primary Authority First (`VER-001`)**: Always cross-check against rustdoc, README,
    RFC/protocol specs, formal verification models (TLA+, Lean 4, Kani), and original
    reference evidence (per project `AGENTS.md`) before classifying a finding.
