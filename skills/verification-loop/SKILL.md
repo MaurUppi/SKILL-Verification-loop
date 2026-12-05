@@ -28,6 +28,8 @@ on demand:
 - Glossary: [./docs/glossary.md](./docs/glossary.md) *(load when checking term alignment)*
 - Six Instrument Cards: `./docs/instruments/` *(load only the 1–3 cards matching real uncertainty)*
 - Generic Rust `VER-006` Mutation Runner: [./scripts/run_rust_gap_check.py](./scripts/run_rust_gap_check.py) *(invoke at Step 5)*
+- Zero-Dependency Formal-Model Freshness Checker: [./scripts/check_formal_freshness.py](./scripts/check_formal_freshness.py) *(run automatically in Step 1 recon / `VER-001`)*
+- Optional Formal-Verification Handoff Helper: [./scripts/prepare_formal_handoff.py](./scripts/prepare_formal_handoff.py) *(optional; referenced inside report Section 9 only when a user chooses downstream formal verification)*
 - Pack Integrity Validator: [./scripts/validate_skill_pack.py](./scripts/validate_skill_pack.py) *(invoke when editing this skill pack)*
 - Report Templates:
   - Explore: [./templates/explore-report-template.md](./templates/explore-report-template.md)
@@ -54,9 +56,14 @@ Route requests to the matching stage skill (or execute the three stages in order
    (a writable directory outside the target repository — explicitly specified by the user
    as `path/to/folder`, configured via `$VERIFICATION_SCRATCH_DIR`, or following workspace
    scratch rules).
-2. **Primary Authority First (`VER-001`)**: Always cross-check against rustdoc, README,
-   RFC/protocol specs, formal verification models (TLA+, Lean 4, Kani), and original
-   reference evidence (per project `AGENTS.md`) before classifying a finding.
+2. **Primary Authority First & Automatic Formal-Model Freshness Check (`VER-001`)**:
+   `verification-loop` does not require pre-existing `proptest`, TLA+, Lean 4, or Kani
+   models. As a standard part of Step 1 recon, automatically run
+   `./scripts/check_formal_freshness.py --repo <repo> --auto` (zero external dependency,
+   pure `git`; exits cleanly with zero impact when no formal models exist). When models
+   are found, triage drifted models into Case A (impl-only -> property still holds),
+   Case B (explicit contract change -> `Stale Formal Model` + `resync-stale-model` note in
+   Section 9), or Case C (ambiguous -> `Open Design Question`).
 3. **Strict Ledger Separation (`VER-012`)**: Keep Defects, Doc Clarifications, and
    Contract Proposals strictly separate.
 4. **Strict `VER-006` Mutation Discipline**: Run mutations on a verified 100% GREEN

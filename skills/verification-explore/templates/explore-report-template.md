@@ -96,3 +96,44 @@ Summarize primary authorities consulted before classifying any finding (rustdoc,
 | Round | Date | Review Report | Gate Result | Review IDs & Explore Refs | Resolution Ledger & Dispositions |
 | --- | --- | --- | --- | --- | --- |
 | — | — | *(no reviews recorded yet)* | — | — | — |
+
+---
+
+## 8. Implementation & Merge Record (Append-Only)
+
+> Fill this section ONLY after approved fixes or doc/cleanup changes have been implemented and merged into the target repository. Leaving this section empty keeps the report cleanly in pre-merge read-only state without breaking `verification-resolve`'s Step 7 Loss Audit.
+
+- **Target Repository**: `<abs-path-to-repo>`
+- **Target Crate**: `<crate-name>`
+- **Pre-Merge Commit SHA**: `<pinned-explore-sha>`
+- **Post-Merge Commit SHA**: `<merged-full-sha>`
+- **Local Verification After Merge**: `<cargo test --locked ... -> PASS>`
+
+| Explore ID | Law Ref | Disposition in Repo (`merged` / `merged-with-changes` / `no-code-change-adopted` / `deferred` / `rejected`) | Commit SHA(s) | Modified Source (`file:line`) | Notes / Deviations from Scratch Patch |
+| --- | --- | --- | --- | --- | --- |
+| — | — | *(not yet merged into target repository)* | — | — | — |
+
+---
+
+## 9. Formal Verification Handoff (Optional, Append-Only)
+
+> **Optional section.** If no downstream formal verification (TLA+, Lean 4, or Kani) is planned, leave this section empty or ignore it — `verification-loop` completes cleanly without it.
+>
+> **Instructions for a downstream session performing formal verification from this report:**
+> 1. **Gate check (recommended script, zero external dependency):** If available, run
+>    `python3 <verification-loop-skill-dir>/scripts/prepare_formal_handoff.py <abs-path-to-this-report>`
+>    to verify gates and emit a structured target table + verified mutation candidates.
+>    If the script is unavailable in the environment, verify these four gates manually before modeling:
+>    (a) latest review in Section 7 is `Status: PASS` with `Blocking: 0`;
+>    (b) `Post-Merge Commit SHA` in Section 8 is recorded and is an ancestor of current repo `HEAD`;
+>    (c) every `new-model` row below has a merged/adopted disposition in Section 8 (never model `deferred` or unapproved proposals);
+>    (d) treat this table as reference input only — read the full production source files and real git fix history at `HEAD`.
+> 2. **Transcription rule:** Transcribe real production code into TLA+ / Lean 4 (or call real production functions in Kani) — never copy `verification-loop`'s ideal `mod model` as the implementation under test.
+> 3. **Persistence rule:** Formal models committed to the target repository MUST cite durable repo authorities (`file:line`, rustdoc, specs, commit SHAs) — never hardcode temporary `<scratch>` report paths.
+
+- **Handoff Readiness**: `PENDING_MERGE` *(update to `READY` only after latest Review `Status: PASS`, `Blocking: 0`, and `Post-Merge Commit SHA` is recorded in Section 8)*
+- **Recommended Scope Mode**: `scoped` *(verify listed targets first; run a full-module concurrency/arithmetic scan separately if needed)*
+
+| Action (`new-model` / `resync-stale-model` / `skip`) | Explore Ref | Law / Symbol | Source (`file:line`) | Recommended Engine(s) | Target Properties / Drift Reason | Key Bounds, Reach Witnesses & Limits | Fix Commits & Mutation Hints |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| — | — | *(populate after PASS + merge, or record `resync-stale-model` if Step 1 found a stale model)* | — | — | — | — | — |

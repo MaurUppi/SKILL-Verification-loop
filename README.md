@@ -10,8 +10,8 @@ All four skills support **model auto-invocation** (progressive disclosure / lazy
 
 ### What It Can Do
 - **Read-only Rust API verification**: Explore a Rust crate's public API with runnable probes (`src/bin/probe_*.rs`), independent `proptest` reference models, and strict `VER-006` semantic mutation gap checks on temporary crate copies without touching the target repository.
-- **Authority-backed defect vs. proposal separation**: Cross-check every finding against primary authorities (rustdoc, README, RFC/protocol specs, existing tests, and formal models) and strictly separate confirmed defects (`Table A`) from contract-tightening proposals and cleanup notes (`Table B`).
-- **Closed-loop audit and bug-family resolution**: Run independent blind adversarial reviews (`VER-001`..`VER-016` + selective Instrument Cards) and lossless reviewed-party resolution with end-to-end ID traceability (`V*/P*/C*` ↔ `R<N>-F*` / `R<N>-N*`) and standardized stage report naming (`explore-report-<slug>.md` → `review-report-<slug>-r<N>.md` → `resolve-report-<slug>-r<N>.md`).
+- **Authority-backed defect vs. proposal separation**: Cross-check every finding against primary authorities (rustdoc, README, RFC/protocol specs, existing tests, and formal models) — automatically running a zero-dependency `git` freshness check (`check_formal_freshness.py`) whenever TLA+, Lean 4, or Kani models exist so stale models never cause false defects — and strictly separate confirmed defects (`Table A`) from contract-tightening proposals and cleanup notes (`Table B`).
+- **Closed-loop audit, bug-family resolution, and optional formal handoff**: Run independent blind adversarial reviews (`VER-001`..`VER-016` + selective Instrument Cards) and lossless reviewed-party resolution with end-to-end ID traceability (`V*/P*/C*` ↔ `R<N>-F*` / `R<N>-N*`), standardized stage report naming (`explore-report-<slug>.md` → `review-report-<slug>-r<N>.md` → `resolve-report-<slug>-r<N>.md`), and optional append-only merge & formal-verification handoff sections (Sections 8–9) that stay zero-impact if unused.
 
 ### What It Cannot / Does Not Do
 - **Not a formal prover or concurrency model checker**: It does not replace TLA+/TLC (async/concurrent interleaving state machines), Lean 4 (unbounded mathematical proofs), or Kani (bounded symbolic `unsafe`/UB checks); it complements them at the Rust public API, serialization, and boundary-contract layer.
@@ -116,7 +116,7 @@ SKILL-Verification-loop/
 ├── LICENSE
 ├── shared/                      # Single Source of Truth (edit shared docs/scripts/templates here)
 │   ├── docs/                    # checklist.md (VER-001..VER-016), glossary.md, instruments/*.md
-│   ├── scripts/                 # run_rust_gap_check.py, validate_skill_pack.py
+│   ├── scripts/                 # run_rust_gap_check.py, check_formal_freshness.py, prepare_formal_handoff.py, validate_skill_pack.py
 │   └── templates/               # explore/review/resolve report templates
 ├── scripts/
 │   └── sync_shared.py           # Materializes shared/ into self-contained skills/<name>/ copies

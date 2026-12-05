@@ -49,8 +49,21 @@ No requirement here can be met by declaring something out of reach.
 - **Acceptance evidence:** A reviewer can trace every expected result to an approved
   authority without consulting production output. Production output is evidence; it is
   never authority.
-- **Formal models first:** If the repository contains TLA+, Lean 4, or Kani models for the
-  owned module, check and cite them before claiming a doc/code mismatch.
+- **Formal models first + Freshness check:** `verification-loop` does NOT require the
+  repository to contain pre-existing `proptest`, TLA+, Lean 4, or Kani models. However,
+  when TLA+, Lean 4, or Kani models exist for the owned module, check them before claiming
+  a doc/code mismatch — AND verify whether each model is synchronized with current `HEAD`
+  using `scripts/check_formal_freshness.py` (or `git log <sync_sha>..HEAD -- <sources>`
+  against the model header's `Source read at <commit>`):
+  - **Fresh** (no source commits since sync): cite as current primary authority.
+  - **Drifted — Case A (implementation-only commits, no contract change evidence)**: the
+    formal property/invariant still holds as authority; a real probe violating it is a
+    Defect candidate (also record a `resync-stale-model` handoff).
+  - **Drifted — Case B (commit/doc/test explicitly changed the contract)**: downgrade the
+    old model to `Stale Formal Model (superseded by <sha>)`, follow the latest authority,
+    and record a `resync-stale-model` handoff.
+  - **Drifted — Case C (ambiguous history)**: keep as an `Open Design Question` presenting
+    both the old model's prediction and current code behavior for developer decision.
 
 ### VER-002: Independent judgment
 

@@ -18,6 +18,7 @@ default.
 
 **Lazy loading (progressive disclosure):** Do not read all supporting files upfront. Load
 each file only when its step arrives:
+- Step 1 (Automatic recon & `VER-001` freshness check): [./scripts/check_formal_freshness.py](./scripts/check_formal_freshness.py)
 - Step 2 (Probing) & Step 5 (Mutation config): [./references/rust-patterns.md](./references/rust-patterns.md)
 - Step 3–4 (Laws & Verifier authoring): [./docs/checklist.md](./docs/checklist.md) (`VER-001`..`VER-016`) and [./docs/glossary.md](./docs/glossary.md)
 - Step 3 / Step 5 (Only when triggered): the matching card under `./docs/instruments/`
@@ -105,8 +106,13 @@ If the user named a target API, start there. Otherwise survey quickly:
 1. Read `Cargo.toml`, `src/lib.rs`, and top-level docs (`README.md`).
 2. Rank hot files by fix history:
    `git -C <repo> log -i --grep=fix --name-only --format=`
-3. Inventory existing `proptest!` suites and **formal verification models** (TLA+, Lean 4,
-   Kani) so you target real blind spots and know every formal authority up front.
+3. Automatically run `python3 ./scripts/check_formal_freshness.py --repo <repo> --auto`
+   alongside inventorying existing `proptest!` suites. Pre-existing formal models are NOT
+   required (the script exits cleanly with `NO_FORMAL_MODELS_FOUND` when none exist);
+   when TLA+, Lean 4, or Kani models are discovered, triage any `DRIFTED` model per
+   `VER-001` (Case A: impl-only -> property still holds; Case B: explicit contract
+   evolution -> `Stale Formal Model` + `resync-stale-model` row in Section 9; Case C:
+   ambiguous -> `Open Design Question`).
 4. Present **2–3 candidate public behaviors** (promise, authority, caller impact, why an
    independent reference model fits) and recommend one. Stop for the developer's choice.
 
@@ -206,7 +212,11 @@ By default, always write a complete exploration report to
 - Persisted config/log paths (`red_run_r<N>.log`, `gap_check_<spot>.json`, `gap_check_run_r<N>.log`)
 - Confirmation that `git -C <repo> status --porcelain` is empty
 - An empty append-only **Review History Index** section ready for `verification-review`
-  (`R<N>-F*` / `R<N>-N*` references back to `V*`/`P*`/`C*`)
+  (`R<N>-F*` / `R<N>-N*` references back to `V*`/`P*`/`C*`), plus optional append-only
+  **Implementation & Merge Record** (Section 8) and **Formal Verification Handoff**
+  (Section 9) sections (populate any `resync-stale-model` row if Step 1 detected a stale
+  formal model; leave `new-model` rows empty until fixes are approved and merged — leaving
+  Section 9 unused has zero impact if no downstream formal verification is run)
 
 Offer a walk-through following one caught bug, an independent blind review using
 `verification-review`, exploring another spot, or explicit authorization to merge

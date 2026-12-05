@@ -10,8 +10,8 @@
 
 ### 能做什么
 - **默认只读的 Rust 公开 API 验证**：在不修改目标仓库的前提下，通过可运行探针（`src/bin/probe_*.rs`）、独立 `proptest` 参考模型，以及基于临时副本的严格 `VER-006` 语义变异缺口检查，验证 Rust crate 的公开接口契约。
-- **基于权威依据的缺陷与提案分离**：将每条发现与一手权威依据（rustdoc、README、RFC/协议规范、既有测试与形式化模型）逐一核对，严格区分违反既有契约的缺陷（`Table A`）与契约强化提案及清理提示（`Table B`）。
-- **闭环盲审与缺陷族无损处置**：支持独立盲审（`VER-001`..`VER-016` 与按需选用的 Instrument Cards）及受审方无损台账处置，提供端到端跨阶段编号追踪（`V*/P*/C*` ↔ `R<N>-F*` / `R<N>-N*`）与对称的三阶段报告命名（`explore-report-<slug>.md` → `review-report-<slug>-r<N>.md` → `resolve-report-<slug>-r<N>.md`）。
+- **基于权威依据的缺陷与提案分离**：将每条发现与一手权威依据（rustdoc、README、RFC/协议规范、既有测试与形式化模型）逐一核对——在存在 TLA+、Lean 4 或 Kani 模型时自动执行零外部依赖的 `git` 新鲜度核查（`check_formal_freshness.py`），避免过期模型引发误报——并严格区分违反既有契约的缺陷（`Table A`）与契约强化提案及清理提示（`Table B`）。
+- **闭环盲审、缺陷族无损处置与可选形式化交接**：支持独立盲审（`VER-001`..`VER-016` 与按需选用的 Instrument Cards）及受审方无损台账处置，提供端到端跨阶段编号追踪（`V*/P*/C*` ↔ `R<N>-F*` / `R<N>-N*`）、对称的三阶段报告命名（`explore-report-<slug>.md` → `review-report-<slug>-r<N>.md` → `resolve-report-<slug>-r<N>.md`），以及可选的仅追加实施记录与形式化验证交接节（第 8–9 节，不使用时零影响）。
 
 ### 不能做什么
 - **不替代形式化证明与并发模型检查**：不能替代 TLA+/TLC（异步与并发交错状态机）、Lean 4（任意输入规模的数学证明）或 Kani（有界符号 `unsafe`/UB 检查）；本技能包在 Rust 公开 API、序列化线格式与边界契约层与上述工具互补。
@@ -116,7 +116,7 @@ SKILL-Verification-loop/
 ├── LICENSE
 ├── shared/                      # 单一事实来源（共享文档、脚本与模板仅在此编辑）
 │   ├── docs/                    # checklist.md (VER-001..VER-016), glossary.md, instruments/*.md
-│   ├── scripts/                 # run_rust_gap_check.py, validate_skill_pack.py
+│   ├── scripts/                 # run_rust_gap_check.py, check_formal_freshness.py, prepare_formal_handoff.py, validate_skill_pack.py
 │   └── templates/               # explore/review/resolve 三套报告模板
 ├── scripts/
 │   └── sync_shared.py           # 将 shared/ 物化为各 skills/<name>/ 内的实体文件

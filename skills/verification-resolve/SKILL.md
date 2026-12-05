@@ -206,3 +206,10 @@ Lead with any **law changes requiring developer decisions**, then report:
 - **Readiness verdict** (when asked whether work is ready to merge): `ready`,
   `not ready` (any `confirmed-open` defect or open `design-decision` blocks readiness),
   `readiness unproven` (missing decisive witness), or `not assessed`.
+
+When the developer subsequently approves and merges fixes into the target repository,
+append the merge outcomes to **Section 8 (Implementation & Merge Record)** — and, if
+downstream formal verification (TLA+, Lean 4, or Kani) is desired, optionally populate
+**Section 9 (Formal Verification Handoff)** of `explore-report-<slug>.md` (keeping
+Sections 1–7 untouched). Section 9 is self-describing and entirely optional: if the user
+does not run formal verification afterward, leaving it empty has zero impact.

@@ -18,6 +18,7 @@ failing verifier can coexist with correct production.
 **Lazy loading (progressive disclosure):** Load supporting files only when their audit
 step arrives:
 - Before scoring conformance (Steps 2–3): read [./docs/checklist.md](./docs/checklist.md) (`VER-001`..`VER-016`) in full so judgments follow obligations rather than headings.
+- When verifying whether existing TLA+/Lean 4/Kani models cited in the report are fresh or drifted: run [./scripts/check_formal_freshness.py](./scripts/check_formal_freshness.py).
 - When checking terminology alignment: read [./docs/glossary.md](./docs/glossary.md).
 - When auditing Rust `proptest` code: read [./references/rust-review-audit.md](./references/rust-review-audit.md).
 - Step 4: read **only** the 1–3 matching cards under `./docs/instruments/` for the real uncertainty.
@@ -34,6 +35,9 @@ observations from raw source authorities:
 1. Follow each law's authority to its primary source (README, rustdoc, RFC/protocol spec,
    existing tests, and **formal verification models** such as TLA+, Lean 4, or Kani).
    Read neighboring promises there — summaries often omit obligations or formal proofs.
+   When a formal model exists, verify its freshness with `./scripts/check_formal_freshness.py`
+   so neither a stale superseded model causes a false Defect nor an impl-drifted model's
+   valid invariant is silently ignored (`VER-001`).
 2. From the contract alone (without reading production implementation details), predict
    exact promised observations for a concrete legal history.
 3. Trace what the verifier actually executes for that history:
@@ -59,6 +63,7 @@ Report every shortcut below as a finding. Work containing a blocking shortcut is
 | **Production first** | A production fix (or claimed defect closure) without a recorded RED run from the verifier on unchanged code before the fix. |
 | **Re-asking an adopted law** | Stopping for approval to strengthen enforcement of an already-adopted law. |
 | **Model hacking** | A model branch copied from production output without authority (or ignoring an existing TLA+/Lean 4 proof) just to make tests pass (`VER-001`, `VER-002`). |
+| **Unchecked formal-model drift** | Citing a TLA+/Lean 4/Kani model without checking whether it drifted behind `HEAD` (leading to a false Defect on a superseded contract or silently dropping a valid invariant after impl-only changes; `VER-001`). |
 | **Model calling SUT (circular check)** | The model reads an output of the system under test (e.g. `sut.parsed_items()`) to compute expected results for another SUT method (`VER-002`). |
 | **Unreachable claim** | A claimed regime or branch (e.g. multi-byte UTF-8 `>= 0x80`, kHz rate code `12`, `None` option) that the `proptest` grammar can never reach (`VER-004`, `VER-015`). |
 | **Quiet exclusion** | Narrowed `proptest` strategies, unstated `prop_assume!`, or silently excluding a failing (RED) test from mutation runs without disclosing it (`VER-004`, `VER-006`). |
