@@ -9,9 +9,9 @@
 ## 目标
 
 ### 能做什么
-- **默认只读的 Rust 公开 API 验证**：在不修改目标仓库的前提下，通过可运行探针（`src/bin/probe_*.rs`）、独立 `proptest` 参考模型，以及基于临时副本的严格 `VER-006` 语义变异缺口检查，验证 Rust crate 的公开接口契约。
+- **默认只读的 Rust 公开 API 验证**：在不修改目标仓库的前提下，通过可运行探针（`src/bin/probe_*.rs`）、独立 `proptest` 参考模型，以及基于临时副本的严格 `VER-006` 语义变异缺口检查（支持单 crate 与多 crate Cargo workspace `workspace_root`、每测试 `UNCOVERED` 覆盖门禁及进程组超时清理），验证 Rust crate 的公开接口契约。
 - **基于权威依据的缺陷与提案分离**：将每条发现与一手权威依据（rustdoc、README、RFC/协议规范、既有测试与形式化模型）逐一核对——在存在 TLA+、Lean 4 或 Kani 模型时自动执行零外部依赖的 `git` 新鲜度核查（`check_formal_freshness.py`），避免过期模型引发误报——并严格区分违反既有契约的缺陷（`Table A`）与契约强化提案及清理提示（`Table B`）。
-- **闭环盲审、缺陷族无损处置与可选形式化交接**：支持独立盲审（`VER-001`..`VER-016` 与按需选用的 Instrument Cards）及受审方无损台账处置，提供端到端跨阶段编号追踪（`V*/P*/C*` ↔ `R<N>-F*` / `R<N>-N*`）、对称的三阶段报告命名（`explore-report-<slug>.md` → `review-report-<slug>-r<N>.md` → `resolve-report-<slug>-r<N>.md`），以及可选的仅追加实施记录与形式化验证交接节（第 8–9 节，不使用时零影响）。
+- **闭环盲审、防弱化基线与缺陷族无损处置**：支持主控编排与盲审隔离（含单线程与无交互 headless 降级）、基于 `VER-001`..`VER-016` 与按需选卡的独立盲审（可输出可直接机验的结构化变异 JSON）、基于 `verifier_baseline.py` 的防静默弱化基线比对、受审方无损台账处置（端到端跨阶段编号追踪 `V*/P*/C*` ↔ `R<N>-F*` / `R<N>-N*` 与对称报告命名 `explore-report-<slug>.md` → `review-report-<slug>-r<N>.md` → `resolve-report-<slug>-r<N>.md`），以及可选的仅追加实施记录与形式化验证交接节（第 8–9 节，不使用时零影响）。
 
 ### 不能做什么
 - **不替代形式化证明与并发模型检查**：不能替代 TLA+/TLC（异步与并发交错状态机）、Lean 4（任意输入规模的数学证明）或 Kani（有界符号 `unsafe`/UB 检查）；本技能包在 Rust 公开 API、序列化线格式与边界契约层与上述工具互补。
@@ -23,10 +23,10 @@
 
 | 技能 | 角色 | 默认输出 |
 | --- | --- | --- |
-| `verification-loop` | 三阶段总路由与共享契约规则 | 路由至单个或全部三个阶段 |
-| `verification-explore` | 只读侦察、可运行 Rust 探针、独立 `proptest` 参考模型与严格 `VER-006` 变异缺口检查 | `<scratch>/explore-report-<slug>.md` |
-| `verification-review` | 基于 `VER-001`..`VER-016` 与按需选卡的独立盲审对抗审查 | 同目录 `review-report-<slug>-r<N>.md`（可追加评审索引行） |
-| `verification-resolve` | 受审方无损处置台账（直接沿用 `R<N>-F*`/`R<N>-N*` 并携带 `Explore Ref`）、缺陷族闭合、RED/GREEN/变异实证与失落审计 | 同目录 `resolve-report-<slug>-r<N>.md` |
+| `verification-loop` | 三阶段总路由、主控编排与盲审隔离协议、单线程/headless 降级与共享契约规则 | 路由或编排单个及全部三个阶段 |
+| `verification-explore` | 只读侦察、可运行 Rust 探针、独立 `proptest` 参考模型与严格 `VER-006` 变异缺口检查（含 `workspace_root` 与 `UNCOVERED` 门禁） | `<scratch>/explore-report-<slug>.md` |
+| `verification-review` | 基于 `VER-001`..`VER-016` 与按需选卡的独立盲审对抗审查（支持输出可执行变异 JSON） | 同目录 `review-report-<slug>-r<N>.md`（可追加评审索引行） |
+| `verification-resolve` | 受审方无损处置台账（直接沿用 `R<N>-F*`/`R<N>-N*` 并携带 `Explore Ref`）、`verifier_baseline.py` 防弱化门禁、缺陷族闭合、RED/GREEN/变异实证与失落审计 | 同目录 `resolve-report-<slug>-r<N>.md` |
 
 ## 安装方式（`npx skills`）
 
@@ -72,7 +72,7 @@ npx skills add MaurUppi/SKILL-Verification-loop --list
 
 - 按 `VER-001`..`VER-016` 与按需选用的 Instrument Cards 只读审查验证器和报告。
 - **产出**：
-  - `review-report-my-api-r1.md`（`Status: FAIL`、`Blocking: N`，发现项编号 `R1-F1`–`R1-Fk`，每条均标注 `Explore Ref`，如 `P1 / L2`）
+  - `review-report-my-api-r1.md`（`Status: FAIL`、`Blocking: N`，发现项编号 `R1-F1`–`R1-Fk`，每条均标注 `Explore Ref`，如 `P1 / L2`；可选附带可直接合入 `gap_check_my_api.json` 的结构化 `Proposed Executable Mutants (JSON)`）
   - 仅在 `explore-report-my-api.md` 末尾的 **Review History Index** 追加一行索引（不改动第 1–6 节原文）。
 
 ### 3. 受审方无损处置（`verification-resolve`）
@@ -81,7 +81,7 @@ npx skills add MaurUppi/SKILL-Verification-loop --list
 /verification-resolve 解决 <scratch>/verify-my-api/explore-report-my-api.md
 ```
 
-- 自动定位关联的最新评审报告（`review-report-my-api-r1.md`），在临时验证区修复全部执行缺口与整类缺陷，完成 RED → GREEN → 100% 变异全杀闭环（`gaps = 0`、`non_kills = 0`）。
+- 自动定位关联的最新评审报告（`review-report-my-api-r1.md`）；编辑验证器前先由 `verifier_baseline.py record` 记录基线，在临时验证区修复全部执行缺口与整类缺陷，完成 RED → GREEN → 100% 变异全杀闭环（`gaps = 0`、`non_kills = 0`、`uncovered = 0`），并在结束后执行 `verifier_baseline.py compare` 拦截未授权的定律删减、用例预算降级或静默弱化。
 - **产出**：
   - `resolve-report-my-api-r1.md` — 直接沿用 `R1-F1`–`R1-Fk` 为台账主键并保留 `Explore Ref`，记录派生清理项（`C1`），完成 1:1 Step 7 失落审计。
 
@@ -111,12 +111,18 @@ npx skills add MaurUppi/SKILL-Verification-loop --list
 
 ```text
 SKILL-Verification-loop/
+├── .github/workflows/ci.yml     # 三平台 CI（Ubuntu、macOS、Windows），自动运行包校验与回归测试
 ├── README.md
 ├── README_CHS.md
+├── CHANGELOG.md
 ├── LICENSE
+├── evals/                       # 固定双 crate Rust 种子工作区与确定性回归测试套件
+│   ├── frame-buffer-ws/         # ~220 行零依赖双 crate workspace（含边界缺陷与历史 fix）
+│   ├── build_seed_repo.py       # 生成 3-commit 确定性 git 种子仓库
+│   └── run_deterministic_tests.py
 ├── shared/                      # 单一事实来源（共享文档、脚本与模板仅在此编辑）
 │   ├── docs/                    # checklist.md (VER-001..VER-016), glossary.md, instruments/*.md
-│   ├── scripts/                 # run_rust_gap_check.py, check_formal_freshness.py, prepare_formal_handoff.py, validate_skill_pack.py
+│   ├── scripts/                 # run_rust_gap_check.py, verifier_baseline.py, check_formal_freshness.py, prepare_formal_handoff.py, validate_skill_pack.py
 │   └── templates/               # explore/review/resolve 三套报告模板
 ├── scripts/
 │   └── sync_shared.py           # 将 shared/ 物化为各 skills/<name>/ 内的实体文件
@@ -138,11 +144,11 @@ SKILL-Verification-loop/
 # 1. 将 shared/ 同步物化到各个自包含技能目录
 python3 scripts/sync_shared.py
 
-# 2. 校验 shared/ 与 skills/* 的 SHA-256 一致性
-python3 scripts/sync_shared.py --check
-
-# 3. 校验 frontmatter、相对链接、零越界符号链接及禁用词/硬编码路径
+# 2. 校验 frontmatter、字节/行预算（适配 Claude Code 与 Antigravity）、链接、反引号路径、同步一致性及禁用词
 python3 shared/scripts/validate_skill_pack.py .
+
+# 3. 运行双 crate 种子仓库的确定性回归测试（覆盖预算、workspace_root、UNCOVERED、超时清理与防弱化基线）
+python3 evals/run_deterministic_tests.py --scratch /path/to/scratch
 ```
 
 </details>

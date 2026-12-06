@@ -9,9 +9,9 @@ All four skills support **model auto-invocation** (progressive disclosure / lazy
 ## Goal
 
 ### What It Can Do
-- **Read-only Rust API verification**: Explore a Rust crate's public API with runnable probes (`src/bin/probe_*.rs`), independent `proptest` reference models, and strict `VER-006` semantic mutation gap checks on temporary crate copies without touching the target repository.
+- **Read-only Rust API verification**: Explore a Rust crate's public API with runnable probes (`src/bin/probe_*.rs`), independent `proptest` reference models, and strict `VER-006` semantic mutation gap checks on temporary copies (supporting single crates and multi-crate Cargo workspaces via `workspace_root`, per-test `UNCOVERED` coverage enforcement, and process-group timeout cleanup) without touching the target repository.
 - **Authority-backed defect vs. proposal separation**: Cross-check every finding against primary authorities (rustdoc, README, RFC/protocol specs, existing tests, and formal models) — automatically running a zero-dependency `git` freshness check (`check_formal_freshness.py`) whenever TLA+, Lean 4, or Kani models exist so stale models never cause false defects — and strictly separate confirmed defects (`Table A`) from contract-tightening proposals and cleanup notes (`Table B`).
-- **Closed-loop audit, bug-family resolution, and optional formal handoff**: Run independent blind adversarial reviews (`VER-001`..`VER-016` + selective Instrument Cards) and lossless reviewed-party resolution with end-to-end ID traceability (`V*/P*/C*` ↔ `R<N>-F*` / `R<N>-N*`), standardized stage report naming (`explore-report-<slug>.md` → `review-report-<slug>-r<N>.md` → `resolve-report-<slug>-r<N>.md`), and optional append-only merge & formal-verification handoff sections (Sections 8–9) that stay zero-impact if unused.
+- **Closed-loop blind review, anti-weakening baseline, and lossless bug-family resolution**: Support coordinator orchestration and blind-review isolation (with single-thread and headless fallbacks), independent blind adversarial reviews (`VER-001`..`VER-016` + selective Instrument Cards, with optional executable `Proposed Executable Mutants (JSON)` blocks), anti-weakening verifier baseline checks (`verifier_baseline.py`), lossless reviewed-party resolution with end-to-end ID traceability (`V*/P*/C*` ↔ `R<N>-F*` / `R<N>-N*`) and symmetric stage report naming (`explore-report-<slug>.md` → `review-report-<slug>-r<N>.md` → `resolve-report-<slug>-r<N>.md`), and optional append-only merge & formal-verification handoff sections (Sections 8–9) that stay zero-impact if unused.
 
 ### What It Cannot / Does Not Do
 - **Not a formal prover or concurrency model checker**: It does not replace TLA+/TLC (async/concurrent interleaving state machines), Lean 4 (unbounded mathematical proofs), or Kani (bounded symbolic `unsafe`/UB checks); it complements them at the Rust public API, serialization, and boundary-contract layer.
@@ -23,10 +23,10 @@ All four skills support **model auto-invocation** (progressive disclosure / lazy
 
 | Skill | Role | Default Output |
 | --- | --- | --- |
-| `verification-loop` | Three-stage router and shared contract rules | Routes to one or all three stages |
-| `verification-explore` | Read-only recon, runnable Rust probes, independent `proptest` reference models, strict `VER-006` mutation gap checks | `<scratch>/explore-report-<slug>.md` |
-| `verification-review` | Independent blind adversarial audit using `VER-001`..`VER-016` and selective Instrument Cards | Sibling `review-report-<slug>-r<N>.md` (+ optional append-only index row) |
-| `verification-resolve` | Reviewed-party lossless disposition ledger (reuses `R<N>-F*`/`R<N>-N*` IDs with `Explore Ref`), bug-family closure, RED/GREEN/mutant verification, and Loss Audit | Sibling `resolve-report-<slug>-r<N>.md` |
+| `verification-loop` | Three-stage router, coordinator orchestration & blind-review isolation protocol, single-thread/headless fallbacks, and shared contract rules | Routes or orchestrates one or all three stages |
+| `verification-explore` | Read-only recon, runnable Rust probes, independent `proptest` reference models, strict `VER-006` mutation gap checks (with `workspace_root` & `UNCOVERED` gates) | `<scratch>/explore-report-<slug>.md` |
+| `verification-review` | Independent blind adversarial audit using `VER-001`..`VER-016` and selective Instrument Cards (supports executable mutant JSON output) | Sibling `review-report-<slug>-r<N>.md` (+ optional append-only index row) |
+| `verification-resolve` | Reviewed-party lossless disposition ledger (reuses `R<N>-F*`/`R<N>-N*` IDs with `Explore Ref`), `verifier_baseline.py` anti-weakening guard, bug-family closure, RED/GREEN/mutant verification, and Loss Audit | Sibling `resolve-report-<slug>-r<N>.md` |
 
 ## Installation (`npx skills`)
 
@@ -72,7 +72,7 @@ Below is a complete read-only verification loop for a target spot (`<slug> = my-
 
 - Audits the verifier and report read-only against `VER-001`..`VER-016` and selective Instrument Cards.
 - **Outputs**:
-  - `review-report-my-api-r1.md` (`Status: FAIL`, `Blocking: N`, findings `R1-F1`–`R1-Fk` each tagged with `Explore Ref`, e.g. `P1 / L2`)
+  - `review-report-my-api-r1.md` (`Status: FAIL`, `Blocking: N`, findings `R1-F1`–`R1-Fk` each tagged with `Explore Ref`, e.g. `P1 / L2`; optionally includes a structured `Proposed Executable Mutants (JSON)` block ready to merge into `gap_check_my_api.json`)
   - Appends one index row to the **Review History Index** at the bottom of `explore-report-my-api.md` (without editing Sections 1–6).
 
 ### 3. Reviewed-Party Resolution (`verification-resolve`)
@@ -81,7 +81,7 @@ Below is a complete read-only verification loop for a target spot (`<slug> = my-
 /verification-resolve Resolve <scratch>/verify-my-api/explore-report-my-api.md
 ```
 
-- Auto-locates the latest linked review report (`review-report-my-api-r1.md`), fixes every enforcement gap and bug family on the scratch verifier/copy, and verifies RED → GREEN → 100% mutant kills (`gaps = 0`, `non_kills = 0`).
+- Auto-locates the latest linked review report (`review-report-my-api-r1.md`); records the verifier baseline with `verifier_baseline.py record` before editing, fixes every enforcement gap and bug family on the scratch verifier/copy, verifies RED → GREEN → 100% mutant kills (`gaps = 0`, `non_kills = 0`, `uncovered = 0`), and runs `verifier_baseline.py compare` afterwards to block unauthorized law removals, lowered case budgets, or silent weakening.
 - **Outputs**:
   - `resolve-report-my-api-r1.md` — reuses `R1-F1`–`R1-Fk` verbatim as primary keys (with `Explore Ref`), records any spawned cleanup note (`C1`), and completes the 1:1 Step 7 Loss Audit.
 
@@ -111,12 +111,18 @@ Once you explicitly approve merging verified fixes and tests into the target rep
 
 ```text
 SKILL-Verification-loop/
+├── .github/workflows/ci.yml     # 3-OS CI (Ubuntu, macOS, Windows) for pack validation & evals
 ├── README.md
 ├── README_CHS.md
+├── CHANGELOG.md
 ├── LICENSE
+├── evals/                       # Seed dual-crate Rust workspace and deterministic regression suite
+│   ├── frame-buffer-ws/         # ~220-LOC zero-dependency dual-crate workspace (planted bug + fix commit)
+│   ├── build_seed_repo.py       # Materializes a deterministic 3-commit git seed repository
+│   └── run_deterministic_tests.py
 ├── shared/                      # Single Source of Truth (edit shared docs/scripts/templates here)
 │   ├── docs/                    # checklist.md (VER-001..VER-016), glossary.md, instruments/*.md
-│   ├── scripts/                 # run_rust_gap_check.py, check_formal_freshness.py, prepare_formal_handoff.py, validate_skill_pack.py
+│   ├── scripts/                 # run_rust_gap_check.py, verifier_baseline.py, check_formal_freshness.py, prepare_formal_handoff.py, validate_skill_pack.py
 │   └── templates/               # explore/review/resolve report templates
 ├── scripts/
 │   └── sync_shared.py           # Materializes shared/ into self-contained skills/<name>/ copies
@@ -138,11 +144,11 @@ After editing anything under `shared/` or `skills/`:
 # 1. Sync shared/ into each self-contained skill directory
 python3 scripts/sync_shared.py
 
-# 2. Verify SHA-256 parity between shared/ and skills/*
-python3 scripts/sync_shared.py --check
-
-# 3. Validate frontmatter, relative links, zero escaping symlinks, and forbidden terms/paths
+# 2. Validate frontmatter, byte/line budgets (Claude Code & Antigravity), links, code-span paths, sync parity, and forbidden terms
 python3 shared/scripts/validate_skill_pack.py .
+
+# 3. Run the deterministic regression suite on the dual-crate seed workspace (budgets, workspace_root, UNCOVERED, timeout cleanup, baseline guard)
+python3 evals/run_deterministic_tests.py --scratch /path/to/scratch
 ```
 
 </details>
