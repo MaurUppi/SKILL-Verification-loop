@@ -31,6 +31,7 @@ SYNC_MANIFEST: dict[str, list[str]] = {
         "scripts/prepare_formal_handoff.py",
         "scripts/run_rust_gap_check.py",
         "scripts/validate_skill_pack.py",
+        "scripts/verifier_baseline.py",
         "templates/explore-report-template.md",
         "templates/review-report-template.md",
         "templates/resolve-report-template.md",
@@ -64,6 +65,7 @@ SYNC_MANIFEST: dict[str, list[str]] = {
         "docs/checklist.md",
         "docs/glossary.md",
         "scripts/run_rust_gap_check.py",
+        "scripts/verifier_baseline.py",
         "templates/resolve-report-template.md",
     ],
 }

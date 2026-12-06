@@ -24,9 +24,12 @@ import os
 import pathlib
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 from dataclasses import asdict, dataclass, field
+
+sys.dont_write_bytecode = True
 
 HEADER_COMMIT_RE = re.compile(r"Source read at\s+([0-9a-fA-F]{7,40})\b")
 KANI_CFG_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*kani\s*\)\s*\]")
@@ -469,6 +472,10 @@ def main(argv: list[str] | None = None) -> int:
         help="Emit machine-readable JSON output.",
     )
     args = parser.parse_args(argv)
+
+    if shutil.which("git") is None:
+        print("UNAVAILABLE: 'git' executable not found on PATH.", file=sys.stderr)
+        return 3
 
     top = run_git(args.repo.resolve(), "rev-parse", "--show-toplevel", check=False)
     if top.returncode != 0:

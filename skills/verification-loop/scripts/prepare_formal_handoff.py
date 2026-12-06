@@ -21,10 +21,13 @@ import argparse
 import json
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 from dataclasses import dataclass, field
 from typing import Any
+
+sys.dont_write_bytecode = True
 
 HEX_SHA_RE = re.compile(r"\b([0-9a-fA-F]{7,40})\b")
 META_LINE_RE = re.compile(r"^\s*-\s+\*\*(.+?)\*\*\s*[:：]\s*(.+?)\s*$")
@@ -674,6 +677,10 @@ def main(argv: list[str] | None = None) -> int:
         help="Preview the handoff draft even if merge/review gates are unmet (exits 2, never READY).",
     )
     args = parser.parse_args(argv)
+
+    if shutil.which("git") is None:
+        print("UNAVAILABLE: 'git' executable not found on PATH.", file=sys.stderr)
+        return 3
 
     report_path = args.report.resolve()
     if not report_path.is_file():

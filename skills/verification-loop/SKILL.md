@@ -19,15 +19,21 @@ public APIs with **probes**, **independent reference-model verifiers** (`proptes
 Both the model (automatically on matching intent) and the user (explicitly by skill name
 or slash command) may invoke this router or any of the three stage skills directly.
 
-## Progressive Disclosure (Lazy Loading)
+## Progressive Disclosure & Anti-Truncation Reading
 
 Do not read all shared documents, templates, or scripts upfront. Load only the stage
 `SKILL.md` that matches the current task, and let that stage load its supporting files
 on demand:
+- **Single-file reads only**: Read one supporting file per `Read` / `read_file` call.
+  Never concatenate multiple docs or reports with a shell `cat` command (shell outputs
+  above ~8–10 KB in Antigravity or ~29 KB in Claude Code truncate into a short preview
+  and drop trailing rules). Read long reports (`explore-report-*.md`,
+  `review-report-*.md`) by section/line range so no tail section or `LOW` note is missed.
 - Checklist (`VER-001`..`VER-016`): [./docs/checklist.md](./docs/checklist.md) *(load when authoring or auditing laws)*
 - Glossary: [./docs/glossary.md](./docs/glossary.md) *(load when checking term alignment)*
 - Six Instrument Cards: `./docs/instruments/` *(load only the 1–3 cards matching real uncertainty)*
 - Generic Rust `VER-006` Mutation Runner: [./scripts/run_rust_gap_check.py](./scripts/run_rust_gap_check.py) *(invoke at Step 5)*
+- Verifier Anti-Weakening Baseline Guard: [./scripts/verifier_baseline.py](./scripts/verifier_baseline.py) *(record before `verification-resolve` edits; compare after)*
 - Zero-Dependency Formal-Model Freshness Checker: [./scripts/check_formal_freshness.py](./scripts/check_formal_freshness.py) *(run automatically in Step 1 recon / `VER-001`)*
 - Optional Formal-Verification Handoff Helper: [./scripts/prepare_formal_handoff.py](./scripts/prepare_formal_handoff.py) *(optional; referenced inside report Section 9 only when a user chooses downstream formal verification)*
 - Pack Integrity Validator: [./scripts/validate_skill_pack.py](./scripts/validate_skill_pack.py) *(invoke when editing this skill pack)*
@@ -85,3 +91,32 @@ Route requests to the matching stage skill (or execute the three stages in order
      verbatim as primary ledger keys — never invent a parallel third numbering sequence
      (`R01..RN`) — while carrying `Explore Ref` forward on every row (using `R<N>-S1..`
      only for newly discovered sibling bugs spawned during neighbor search).
+
+## Orchestration, Blind Isolation & Fallback Modes
+
+When orchestrating the three-stage loop from a coordinator thread:
+
+1. **Brief by path, never paste full docs**: Pass each worker only its stage `SKILL.md`
+   path, target repository path, pinned commit SHA, `<scratch>` path, and target spot or
+   report path. Leave skill and reference text out of the prompt so the worker loads files
+   one at a time via `Read` / `read_file`.
+2. **Enforce blind review isolation**: For `verification-review`, spawn a fresh read-only
+   worker and pass only the target repository path, pinned SHA, verifier files,
+   `gap_check_<spot>.json`, and `explore-report-<slug>.md` path. Omit the Explore
+   worker's chat summary or preferred verdict so the reviewer judges laws against primary
+   authorities and code alone.
+3. **Coordinator verifies verdicts and baseline directly**:
+   - Before `verification-resolve` edits a verifier, record its baseline outside the
+     repository with `python3 ./scripts/verifier_baseline.py record <record-json> <verifier.rs>`
+     (omit `<record-json>` from the worker prompt).
+   - After Resolve finishes, rerun `cargo test`, `./scripts/run_rust_gap_check.py`, and
+     `./scripts/verifier_baseline.py compare <record-json>` directly in the coordinator.
+     Reject any unauthorized law removal, lowered `with_cases` budget, added `prop_assume!`
+     or `#[ignore]`, or unexplained `mod model` weakening.
+4. **Single-thread and headless fallbacks**:
+   - If the host runtime does not support subagents, execute stages sequentially in one
+     thread and label the review explicitly as `Self-Critique` in the review report header.
+   - If running headless (no human available to answer Stop Points), adopt laws directly
+     from explicit primary authorities (rustdoc, README, RFC, existing tests, fresh formal
+     models), record ambiguous rules as `Open Design Question` under `Limits`, keep the
+     target repository strictly read-only, and never auto-merge.
