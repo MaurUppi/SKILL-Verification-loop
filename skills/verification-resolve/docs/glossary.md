@@ -18,6 +18,7 @@ term for one concept; do not rotate synonyms for style.
 | **proposal** | A recommended change or tightening to an unspecified or existing contract. Must state external standard or engineering rationale and compatibility cost; kept separate from defects. |
 | **rival** | A plausible different rule that predicts a different observation for at least one legal history. |
 | **witness** | A concrete history showing that a state is reached, a defect occurs, or two rules differ. |
+| **counter-example reachability** | Classify every counter-example as `reproduced` (fails on production via a deterministic probe/test), `reachable at shipped settings` (permitted by shipped constants and callers, not yet reproduced), or `model-only` (requires constants or callers that shipped code never uses). |
 | **distinguishing witness** | A legal history where a law and its rival (or two model states) predict different observations. |
 | **allowed set** | The set of valid outcomes a model accepts when the contract intentionally leaves a choice open. The check accepts any member so valid alternative implementations pass. |
 | **dynamics** | How observable state or output changes across actions or inputs. |

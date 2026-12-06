@@ -67,8 +67,24 @@ Trace 2–3 concrete legal histories directly from primary authorities (README, 
 
 ## 5. Mutation Evidence Audit & Residual Escaping Mutants
 
-- **Script & Baseline Verification**: `<verified patched copy diff, GREEN baseline, count == 1, --test-threads=1, timeout, .proptest-regressions cleanliness, exact killed_by tags>`
+- **Script & Baseline Verification**: `<verified patched copy diff, GREEN baseline, count == 1, --test-threads=1, timeout, .proptest-regressions cleanliness, exact killed_by tags, 0 UNCOVERED tests>`
 - **Residual Escaping Mutant Scan**: `<concrete candidate single-decision mutants checked across owned fields/branches and whether existing checkpoints kill them>`.
+
+### Proposed Executable Mutants (Optional JSON — Direct Merge into `gap_check_<spot>.json`)
+
+```json
+[
+  {
+    "id": "R<N>_M01_<short_slug>",
+    "file": "<crate-or-workspace-relative path>",
+    "find": "<exact unique production snippet>",
+    "replace": "<mutated snippet>",
+    "intent": "<which law/finding this escaping mutant probes>"
+  }
+]
+```
+
+*(Omit or leave `[]` when no new executable mutant is proposed.)*
 
 ---
 

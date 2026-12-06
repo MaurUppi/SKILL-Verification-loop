@@ -15,8 +15,11 @@ Ask two questions: **does the verifier enforce its stated law**, and **is that t
 law to promise?** A green verifier can coexist with a wrong law or a circular model; a
 failing verifier can coexist with correct production.
 
-**Lazy loading (progressive disclosure):** Load supporting files only when their audit
-step arrives:
+**Lazy loading & anti-truncation:** Read one supporting file per `Read` / `read_file`
+call — never concatenate multiple docs or reports in one shell `cat` command (Antigravity
+truncates shell stdout above ~8–10 KB; Claude Code truncates tool results above ~29 KB).
+Read long exploration reports by section/line range so no tail table is missed. Load each
+file only when its audit step arrives:
 - Before scoring conformance (Steps 2–3): read [./docs/checklist.md](./docs/checklist.md) (`VER-001`..`VER-016`) in full so judgments follow obligations rather than headings.
 - When verifying whether existing TLA+/Lean 4/Kani models cited in the report are fresh or drifted: run [./scripts/check_formal_freshness.py](./scripts/check_formal_freshness.py).
 - When checking terminology alignment: read [./docs/glossary.md](./docs/glossary.md).

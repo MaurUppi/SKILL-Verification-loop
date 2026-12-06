@@ -16,7 +16,12 @@ review to close the **entire class of bug** it reveals, not merely the single re
 case. A complete ledger or a standalone reproduction is only diagnosis; closure requires
 a reference verifier that rejects the original failure and its neighbors.
 
-**Lazy loading (progressive disclosure):** Load supporting files only when needed:
+**Lazy loading & anti-truncation:** Read one supporting file per `Read` / `read_file`
+call — never concatenate multiple docs or reports in one shell `cat` command (Antigravity
+truncates shell stdout above ~8–10 KB; Claude Code truncates tool results above ~29 KB).
+Read long review/exploration reports by section/line range so Step 7 Loss Audit never
+misses tail `LOW` notes. Load supporting files only when needed:
+- Before editing any verifier & before final closure (Anti-Weakening Guard): [./scripts/verifier_baseline.py](./scripts/verifier_baseline.py)
 - Step 1 & Step 8 (Ledger & Final Report): [./templates/resolve-report-template.md](./templates/resolve-report-template.md)
 - When checking `VER-NNN` obligations or glossary terms: [./docs/checklist.md](./docs/checklist.md) and [./docs/glossary.md](./docs/glossary.md)
 - Step 5 (Mutation closure verification): [./scripts/run_rust_gap_check.py](./scripts/run_rust_gap_check.py)

@@ -133,6 +133,9 @@ No requirement here can be met by declaring something out of reach.
   7. `survival` (a **gap** — see *There are no exits*)
 - **Persistence:** Mutation scripts and before/after logs MUST be persisted inside
   `<scratch>` so every claimed kill count is directly reproducible.
+- **Historical fix replay:** When `git log` shows past `fix` commits in owned code,
+  the mutation suite SHOULD replay each relevant fix as a mutant (tagging the commit's
+  short SHA in the mutant ID) to prove the verifier rejects that historical regression.
 
 ### VER-007: Fixed and random campaigns with direct replay
 
@@ -215,6 +218,9 @@ No requirement here can be met by declaring something out of reach.
   each required state or measured reach counters asserted in the campaign. A state never
   entered by the generator (e.g. `next_frame >= 0x80` when max ops yields 14 frames) is a
   reach defect.
+- **Non-vacuity:** Conditional assertions (`if cond { prop_assert_eq!(...) }`) and
+  filtered properties (`prop_assume!`) MUST demonstrate that their premise is satisfied
+  on non-empty inputs; a green check that skips its assertion vacuously is not coverage.
 
 ### VER-016: Law-only verifier files
 

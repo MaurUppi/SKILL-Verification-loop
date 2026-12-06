@@ -16,8 +16,10 @@ verifiers** (`proptest`), and **mutation gap checks** to surface confirmed defec
 doc clarifications, and contract proposals — without modifying the target repository by
 default.
 
-**Lazy loading (progressive disclosure):** Do not read all supporting files upfront. Load
-each file only when its step arrives:
+**Lazy loading & anti-truncation:** Do not read all supporting files upfront. Read one
+file per `Read` / `read_file` call — never concatenate multiple docs in one shell `cat`
+command (Antigravity truncates shell stdout above ~8–10 KB; Claude Code truncates tool
+results above ~29 KB). Load each file only when its step arrives:
 - Step 1 (Automatic recon & `VER-001` freshness check): [./scripts/check_formal_freshness.py](./scripts/check_formal_freshness.py)
 - Step 2 (Probing) & Step 5 (Mutation config): [./references/rust-patterns.md](./references/rust-patterns.md)
 - Step 3–4 (Laws & Verifier authoring): [./docs/checklist.md](./docs/checklist.md) (`VER-001`..`VER-016`) and [./docs/glossary.md](./docs/glossary.md)
@@ -105,7 +107,7 @@ Explain uncommon terms (`probe`, `law`, `verifier`, `model`, `shrinking`, `mutan
 If the user named a target API, start there. Otherwise survey quickly:
 1. Read `Cargo.toml`, `src/lib.rs`, and top-level docs (`README.md`).
 2. Rank hot files by fix history:
-   `git -C <repo> log -i --grep=fix --name-only --format=`
+   `git -C <repo> log --max-count=50 -i --grep=fix --name-only --format=`
 3. Automatically run `python3 ./scripts/check_formal_freshness.py --repo <repo> --auto`
    alongside inventorying existing `proptest!` suites. Pre-existing formal models are NOT
    required (the script exits cleanly with `NO_FORMAL_MODELS_FOUND` when none exist);
