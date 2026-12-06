@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate-and-eval:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache Cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: ${{ runner.os }}-cargo-${{ hashFiles('evals/run_deterministic_tests.py') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Validate skill pack integrity, budgets, and sync parity
+        run: python -B shared/scripts/validate_skill_pack.py .
+
+      - name: Run deterministic E2E regression suite
+        run: python -B evals/run_deterministic_tests.py --scratch "${{ runner.temp }}/skill-eval-scratch"
