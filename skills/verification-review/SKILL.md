@@ -73,7 +73,7 @@ Report every shortcut below as a finding. Work containing a blocking shortcut is
 | **Pinned only** | Fixed `Just(...)` lists where the law requires a genuine generator dimension. |
 | **Lowered budget** | Low `ProptestConfig::with_cases(N)` shared between an expensive codec test and a cheap pure property (`VER-007`). |
 | **Unit test in verifier file** | Hardcoded example `#[test]` with hardcoded expected answers inside `tests/<spot>_verifier.rs` (`VER-016`). |
-| **No mutant / False kill** | Defect closure claimed without a mutant; mutation scripts not persisted; skipped mutants (`count != 1`) contradicting a "100% killed" claim; or running mutants on a RED baseline (`VER-006`). |
+| **No mutant / False kill** | Defect closure claimed without a mutant; relevant historical `fix` commits in owned code not replayed as mutants; mutation scripts not persisted; skipped mutants (`count != 1`) contradicting a "100% killed" claim; or running mutants on a RED baseline (`VER-006`). |
 | **An exit** | Calling any surviving mutant "equivalent", "unobservable", or "out of scope" and subtracting it from the denominator. Every survivor is a gap until killed, simplified as dead code, or reported as a tooling/operator flaw (`VER-006`). |
 | **Defect / Proposal conflation** | Labeling a contract-tightening or unspecified-behavior proposal as a confirmed contract defect without authority (`VER-012`). |
 

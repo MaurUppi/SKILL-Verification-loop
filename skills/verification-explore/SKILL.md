@@ -22,6 +22,7 @@ command (Antigravity truncates shell stdout above ~8–10 KB; Claude Code trunca
 results above ~29 KB). Load each file only when its step arrives:
 - Step 1 (Automatic recon & `VER-001` freshness check): [./scripts/check_formal_freshness.py](./scripts/check_formal_freshness.py)
 - Step 2 (Probing) & Step 5 (Mutation config): [./references/rust-patterns.md](./references/rust-patterns.md)
+- Step 2–3 (Implicit-invariant scan -> `Open Design Question` / `Proposal` only): [./references/implicit-invariants.md](./references/implicit-invariants.md)
 - Step 3–4 (Laws & Verifier authoring): [./docs/checklist.md](./docs/checklist.md) (`VER-001`..`VER-016`) and [./docs/glossary.md](./docs/glossary.md)
 - Step 3 / Step 5 (Only when triggered): the matching card under `./docs/instruments/`
 - Step 5 (Mutation execution): [./scripts/run_rust_gap_check.py](./scripts/run_rust_gap_check.py)
@@ -138,7 +139,11 @@ proptest = "1"
 Always run Cargo with `CARGO_TARGET_DIR=<scratch>/target --manifest-path <scratch>/Cargo.toml`.
 
 Before running probes, list concrete behaviors to check (statements, no questions). Use
-the Rust checklist in [./references/rust-patterns.md](./references/rust-patterns.md).
+the Rust checklist in [./references/rust-patterns.md](./references/rust-patterns.md), and
+scan for unstated assumptions with
+[./references/implicit-invariants.md](./references/implicit-invariants.md) (recording any
+unbacked candidate strictly as an `Open Design Question` or `Proposal`, never as an
+adopted law without authority per `VER-001`).
 
 Write and run `src/bin/probe_<spot>.rs`. Report findings by **class of bugs** ordered by
 user impact, tagged as `Possible bug`, `Inconsistency`, `Untested behavior`, or

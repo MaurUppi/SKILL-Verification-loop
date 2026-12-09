@@ -9,7 +9,7 @@ not add requirements unless they cite an ID here.
 
 ## How to read a requirement
 
-`MUST` is required when its trigger applies. `SHOULD` is expected unless a review accepts
+`MUST` / `SHALL` is required when its trigger applies. `SHOULD` is expected unless a review accepts
 an explicit, technically grounded reason to do otherwise. `MAY` is optional.
 
 Only these uppercase words inside a requirement block create a requirement.
@@ -134,7 +134,7 @@ No requirement here can be met by declaring something out of reach.
 - **Persistence:** Mutation scripts and before/after logs MUST be persisted inside
   `<scratch>` so every claimed kill count is directly reproducible.
 - **Historical fix replay:** When `git log` shows past `fix` commits in owned code,
-  the mutation suite SHOULD replay each relevant fix as a mutant (tagging the commit's
+  the mutation suite SHALL replay each relevant fix as a mutant (tagging the commit's
   short SHA in the mutant ID) to prove the verifier rejects that historical regression.
 
 ### VER-007: Fixed and random campaigns with direct replay
