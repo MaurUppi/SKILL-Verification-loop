@@ -135,8 +135,7 @@ When orchestrating the three-stage loop from a coordinator thread:
      bounded implementation plan after reviewing the reports.
    - **Max Rounds Cap**: Cap `Review -> Resolve` at **2 review rounds per module**
      (`R1 -> Resolve -> R2`; if `R2` still reports `Blocking > 0`, stop and report the
-     remaining blockers to the user). When a separate authorized fix phase is running, cap
-     fix-and-review iterations at **2 rounds per defect class / file**.
+     remaining blockers to the user).
    - **Regression & Oscillation Breaker**: If a fix introduces a new `HIGH` regression, or
      two consecutive review rounds uncover new boundary counterexamples of the same class
      against the same mechanism, stop patching immediately and present the structural
