@@ -21,7 +21,7 @@ call — never concatenate multiple docs or reports in one shell `cat` command (
 truncates shell stdout above ~8–10 KB; Claude Code truncates tool results above ~29 KB).
 Read long review/exploration reports by section/line range so Step 7 Loss Audit never
 misses tail `LOW` notes. Load supporting files only when needed:
-- Before editing any verifier & before final closure (Anti-Weakening Guard): [./scripts/verifier_baseline.py](./scripts/verifier_baseline.py)
+- Before editing any verifier & before final closure (Anti-Weakening Guard — include standalone external model/support `.rs` files in `record`, and inspect diffs on any `REVIEW_NEEDED` / `BODY_MODIFIED` flag): [./scripts/verifier_baseline.py](./scripts/verifier_baseline.py)
 - Step 1 & Step 8 (Ledger & Final Report): [./templates/resolve-report-template.md](./templates/resolve-report-template.md)
 - When checking `VER-NNN` obligations or glossary terms: [./docs/checklist.md](./docs/checklist.md) and [./docs/glossary.md](./docs/glossary.md)
 - Step 5 (Mutation closure verification): [./scripts/run_rust_gap_check.py](./scripts/run_rust_gap_check.py)

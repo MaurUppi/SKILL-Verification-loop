@@ -48,11 +48,11 @@ Route requests to the matching stage skill (or execute the three stages in order
 
 | Stage | Skill | Trigger Intent / Example Prompt | Default Output Artifact |
 | --- | --- | --- | --- |
-| 1. Explore | `verification-explore` | Find hidden Rust API bugs, build a `proptest` reference verifier, or run `/verification-explore 分析当前代码库` | `<scratch>/explore-report-<slug>.md` (from `./templates/explore-report-template.md`) |
-| 2. Review | `verification-review` | Audit a verifier, mutation check, or report, or run `/verification-review 审查并更新 path/to/explore-report-<slug>.md` | Sibling `<dir>/review-report-<slug>-r<N>.md` (from `./templates/review-report-template.md`) + append-only index row in the explored report |
-| 3. Resolve | `verification-resolve` | Triage review findings and close bug families, or run `/verification-resolve 解决 path/to/explore-report-<slug>.md` | Sibling `<dir>/resolve-report-<slug>-r<N>.md` (from `./templates/resolve-report-template.md`) |
+| 1. Explore | `verification-explore` | Find hidden Rust API bugs, build a `proptest` reference verifier, or run `/verification-explore 分析当前代码库` | `<report-dir>/explore-report-<slug>.md` (from `./templates/explore-report-template.md`) |
+| 2. Review | `verification-review` | Audit a verifier, mutation check, or report, or run `/verification-review 审查并更新 path/to/explore-report-<slug>.md` | Sibling `<report-dir>/review-report-<slug>-r<N>.md` (from `./templates/review-report-template.md`) + append-only index row in the explored report |
+| 3. Resolve | `verification-resolve` | Triage review findings and close bug families, or run `/verification-resolve 解决 path/to/explore-report-<slug>.md` | Sibling `<report-dir>/resolve-report-<slug>-r<N>.md` (from `./templates/resolve-report-template.md`) |
 
-*Slug derivation rule*: strip any leading `explore-report-`, `review-report-`, `resolve-report-`, or `report-` prefix (and trailing `-r<N>`) from the input report filename stem to recover `<slug>`, ensuring clean symmetric names across all three stages.
+*Report directory & slug derivation rule*: For a single module, `<report-dir>` defaults to `<scratch>` (or `<scratch>/reports`). For multi-module runs, place all formal reports in `<scratch>/reports/` and keep intermediate workspaces, targets, diffs, and logs under `<scratch>/work/<slug>/` so reports stay immediately visible. Strip any leading `explore-report-`, `review-report-`, `resolve-report-`, or `report-` prefix (and trailing `-r<N>`) from the input report filename stem to recover `<slug>`, ensuring clean symmetric names across all three stages.
 
 ## Core Non-Negotiables Across All Stages
 
@@ -76,9 +76,9 @@ Route requests to the matching stage skill (or execute the three stages in order
    baseline with `--test-threads=1`, explicit timeouts, checkpoint-tag classification,
    `count == 1` edit guards, and `.proptest-regressions` snapshot/restore. Zero
    equivalent-mutant exits.
-5. **Blind Re-Review Before Declaring Closure**: After `verification-resolve` closes
-   blocking findings, run a fresh blind `verification-review` round until `Status: PASS`
-   and `Blocking: 0`.
+5. **Blind Re-Review Before Declaring Closure (Bounded)**: After `verification-resolve`
+   closes blocking findings, run a fresh blind `verification-review` round until
+   `Status: PASS` and `Blocking: 0`, or until a Stop Condition below triggers.
 6. **Cross-Stage ID Traceability (No Silent Renumbering)**:
    - `verification-explore` owns immutable primary IDs: Laws (`L1..` or module-prefixed
      `TS1..`), Defects/Clarifications (`V1..`), Proposals (`P1..`), Cleanup Notes (`C1..`),
@@ -107,16 +107,55 @@ When orchestrating the three-stage loop from a coordinator thread:
    authorities and code alone.
 3. **Coordinator verifies verdicts and baseline directly**:
    - Before `verification-resolve` edits a verifier, record its baseline outside the
-     repository with `python3 ./scripts/verifier_baseline.py record <record-json> <verifier.rs>`
-     (omit `<record-json>` from the worker prompt).
+     repository with `python3 ./scripts/verifier_baseline.py record <record-json> <verifier.rs> [support_model.rs...]`
+     (include any standalone external model/support `.rs` files; omit `<record-json>`
+     from the worker prompt).
    - After Resolve finishes, rerun `cargo test`, `./scripts/run_rust_gap_check.py`, and
      `./scripts/verifier_baseline.py compare <record-json>` directly in the coordinator.
-     Reject any unauthorized law removal, lowered `with_cases` budget, added `prop_assume!`
-     or `#[ignore]`, or unexplained `mod model` weakening.
-4. **Single-thread and headless fallbacks**:
+     Reject any unauthorized law removal, lowered `with_cases` budget, reduced assertion
+     count, added `prop_assume!` / `prop_filter` / `#[ignore]`, or unexplained model edit;
+     when `compare` flags `REVIEW_NEEDED` / `BODY_MODIFIED`, inspect the diff of every
+     listed test function to confirm no tolerance or predicate weakening.
+4. **Mandatory Stage Gate Summary (User Visibility)**:
+   After every completed stage (Stage 1 Explore, each Review `R<N>`, each Resolve `R<N>`,
+   and module closure), output a concise status card (<= 25 lines) directly to the user
+   containing:
+   - Module, stage, and round (e.g. `[<module> · Stage 1 Explore]` / `[<module> · Review R1]`)
+   - One-line metrics: `Laws / Defects / Doc Clarifications / Proposals / Mutants (killed/total)` + target repo read-only verification status
+   - Key `Defect` or `Blocking` items (ID, severity, one-line impact)
+   - Exact paths to the newly written report (`<report-dir>/{explore,review,resolve}-report-*.md`) and decision ledger (`<scratch>/recommendation.md`)
+   - Next action and whether user approval is required before continuing.
+5. **Stop Conditions & Circuit Breakers (Mandatory)**:
+   Never run an unbounded loop. Stop immediately when any of the four conditions holds:
+   - **Scope Fence (Default Verification Closure)**: Stop once the verifier loop closes
+     (or hits a cap below) and `<scratch>/recommendation.md` is updated. Do **not**
+     automatically create repository branches/worktrees or start multi-ticket production
+     code fixes inside the same `/verification-loop` run; answering a design question
+     does not authorize unbounded repository edits unless the user explicitly approves a
+     bounded implementation plan after reviewing the reports.
+   - **Max Rounds Cap**: Cap `Review -> Resolve` at **2 review rounds per module**
+     (`R1 -> Resolve -> R2`; if `R2` still reports `Blocking > 0`, stop and report the
+     remaining blockers to the user). When a separate authorized fix phase is running, cap
+     fix-and-review iterations at **2 rounds per defect class / file**.
+   - **Regression & Oscillation Breaker**: If a fix introduces a new `HIGH` regression, or
+     two consecutive review rounds uncover new boundary counterexamples of the same class
+     against the same mechanism, stop patching immediately and present the structural
+     root cause and redesign options to the user.
+   - **Concurrency, Short-Lived Worker & Rate-Limit Guard**:
+     - Execute multi-module requests **sequentially (one module at a time)** by default;
+       output the module's Stage Gate Summary and wait for user confirmation before
+       starting the next module.
+     - Spawn a **fresh short-lived worker** for every Review round and every Resolve
+       round. Never resume a long-lived worker across rounds or long pauses (prevents
+       context compaction loss and expensive full-context cache rebuilds).
+     - If a session hits a usage/rate limit and later resumes, finish only the single
+       in-flight atomic step, persist handoff state, and **stop dispatching new rounds**
+       until the user explicitly confirms continuation.
+6. **Single-thread and headless fallbacks**:
    - If the host runtime does not support subagents, execute stages sequentially in one
      thread and label the review explicitly as `Self-Critique` in the review report header.
    - If running headless (no human available to answer Stop Points), adopt laws directly
      from explicit primary authorities (rustdoc, README, RFC, existing tests, fresh formal
      models), record ambiguous rules as `Open Design Question` under `Limits`, keep the
-     target repository strictly read-only, and never auto-merge.
+     target repository strictly read-only, respect all Stop Conditions above, and never
+     auto-merge.
