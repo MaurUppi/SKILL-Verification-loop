@@ -38,6 +38,8 @@ from typing import Any
 
 sys.dont_write_bytecode = True
 
+DEFAULT_CHECKPOINT_REGEX = r"([A-Z]+[0-9]+[a-z]?\[[^\]]+\])"
+
 EXAMPLE_CONFIG: dict[str, Any] = {
     "harness_root": "<abs-path-to-scratch>/verify-example",
     "workspace_root": "<optional-abs-path-to-cargo-workspace-root>",
@@ -51,7 +53,7 @@ EXAMPLE_CONFIG: dict[str, Any] = {
     "allow_uncovered": False,
     "crate_unit_tests": [],
     "regression_files": ["tests/example_verifier.proptest-regressions"],
-    "checkpoint_regex": r"([A-Z]+[0-9]+\[[^\]]+\])",
+    "checkpoint_regex": DEFAULT_CHECKPOINT_REGEX,
     "verifier_file_regex": r"at (tests/[^\s:]+\.rs:\d+)",
     "timeout_sec": 60,
     "baseline_timeout_sec": 120,
@@ -89,6 +91,22 @@ UNINTENDED_PANIC_MARKERS = (
 def resolve_path(base: pathlib.Path, value: str) -> pathlib.Path:
     p = pathlib.Path(value)
     return p if p.is_absolute() else (base / p)
+
+
+def rewrite_manifest_paths(
+    toml_text: str, src_root: pathlib.Path, dst_root: pathlib.Path
+) -> str:
+    """Replace src_root path references with dst_root once, respecting path boundaries."""
+    variants = sorted(
+        dict.fromkeys((str(src_root), src_root.as_posix())),
+        key=len,
+        reverse=True,
+    )
+    pattern = re.compile(
+        "(?:" + "|".join(re.escape(v) for v in variants) + r")(?=[/\\\"'\s]|$)"
+    )
+    replacement = dst_root.as_posix()
+    return pattern.sub(lambda _: replacement, toml_text)
 
 
 def write_source_fresh(path: pathlib.Path, content: str) -> None:
@@ -296,7 +314,7 @@ def run_gap_check(cfg: dict[str, Any], json_out: pathlib.Path | None) -> int:
     patches = list(cfg.get("patches") or [])
     mutants = list(cfg.get("mutants") or [])
 
-    checkpoint_re = re.compile(cfg.get("checkpoint_regex", r"([A-Z]+[0-9]+\[[^\]]+\])"))
+    checkpoint_re = re.compile(cfg.get("checkpoint_regex", DEFAULT_CHECKPOINT_REGEX))
     verifier_file_re = re.compile(
         cfg.get("verifier_file_regex", r"at (tests/[^\s:]+\.rs:\d+)")
     )
@@ -362,13 +380,10 @@ def run_gap_check(cfg: dict[str, Any], json_out: pathlib.Path | None) -> int:
             file=sys.stderr,
         )
         return 1
-    patched_toml = orig_toml
     if workspace_root is not None:
-        patched_toml = patched_toml.replace(str(workspace_root), copy_dir.as_posix())
-        patched_toml = patched_toml.replace(workspace_root.as_posix(), copy_dir.as_posix())
+        patched_toml = rewrite_manifest_paths(orig_toml, workspace_root, copy_dir)
     else:
-        patched_toml = patched_toml.replace(str(repo_crate), copied_crate.as_posix())
-        patched_toml = patched_toml.replace(repo_crate.as_posix(), copied_crate.as_posix())
+        patched_toml = rewrite_manifest_paths(orig_toml, repo_crate, copied_crate)
 
     regr_paths = discover_regression_files(
         harness_root, test_bin, cfg.get("regression_files")

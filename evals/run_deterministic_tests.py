@@ -12,6 +12,7 @@ import argparse
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -324,6 +325,83 @@ proptest = "1"
     assert_eq(summary["uncovered_tests"], [], "uncovered tests")
     print("[PASS] T2b (After): workspace_root copy, 3/3 kills across 2 crates, and UNCOVERED detection")
 
+    # Regression for double-replace bug when copy_dir shares workspace_root prefix (e.g. ws -> wsm)
+    ws_dir = scratch / "ws"
+    if ws_dir.exists():
+        shutil.rmtree(ws_dir)
+    shutil.copytree(seed_repo, ws_dir, ignore=shutil.ignore_patterns("target", ".git"))
+    ws_harness = scratch / "ws-prefix-harness"
+    if ws_harness.exists():
+        shutil.rmtree(ws_harness)
+    (ws_harness / "tests").mkdir(parents=True)
+    (ws_harness / "Cargo.toml").write_text(
+        f"""[package]
+name = "ws-prefix-harness"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+frame-buffer = {{ path = "{(ws_dir / 'crates/frame-buffer').as_posix()}" }}
+codec-types = {{ path = "{(ws_dir / 'crates/codec-types').as_posix()}" }}
+
+[dev-dependencies]
+proptest = "1"
+""",
+        encoding="utf-8",
+    )
+    (ws_harness / "tests/frame_buffer_verifier.rs").write_text(VERIFIER_RS, encoding="utf-8")
+    ws_cfg = dict(after_cfg)
+    ws_cfg["harness_root"] = str(ws_harness)
+    ws_cfg["workspace_root"] = str(ws_dir)
+    ws_cfg["repo_crate"] = str(ws_dir / "crates/frame-buffer")
+    ws_cfg["copy_dir"] = str(scratch / "wsm")
+    ws_cfg_path = ws_harness / "gap_ws_prefix.json"
+    ws_cfg_path.write_text(json.dumps(ws_cfg, indent=2), encoding="utf-8")
+    r_ws = run([
+        sys.executable,
+        "-B",
+        str(REPO_ROOT / "shared/scripts/run_rust_gap_check.py"),
+        "--config",
+        str(ws_cfg_path),
+    ])
+    assert_eq(
+        r_ws.returncode,
+        0,
+        f"Prefix-sharing copy_dir (ws -> wsm) failed:\n{r_ws.stdout}\n{r_ws.stderr}",
+    )
+
+    # Unit checks for path-boundary rewrite & alphanumeric law suffix checkpoint tags
+    sys.path.insert(0, str(REPO_ROOT / "shared/scripts"))
+    import run_rust_gap_check as runner  # type: ignore
+
+    sample_toml = (
+        f'a = {{ path = "{ws_dir.as_posix()}/crates/a" }}\n'
+        f'sibling = {{ path = "{(scratch / "ws2").as_posix()}/crates/b" }}\n'
+    )
+    rewritten = runner.rewrite_manifest_paths(sample_toml, ws_dir, scratch / "wsm")
+    assert f'{(scratch / "wsm").as_posix()}/crates/a' in rewritten, rewritten
+    assert "wsmm" not in rewritten, f"double replace occurred: {rewritten}"
+    assert f'{(scratch / "ws2").as_posix()}/crates/b' in rewritten, f"sibling path corrupted: {rewritten}"
+
+    single_src = scratch / "crate"
+    single_dst = scratch / "crate-copy"
+    single_toml = f'dep = {{ path = "{single_src.as_posix()}" }}\n'
+    single_out = runner.rewrite_manifest_paths(single_toml, single_src, single_dst)
+    assert f'path = "{single_dst.as_posix()}"' in single_out, single_out
+    assert "crate-copy-copy" not in single_out, single_out
+
+    default_cp_re = re.compile(runner.DEFAULT_CHECKPOINT_REGEX)
+    cat, detail, _ = runner.classify_outcome(
+        101,
+        "thread 'law_l5b' panicked at tests/r128_verifier.rs:42:\nL5b[tp_reverse] mismatch\nfailures:\n    law_l5b\n\ntest result: FAILED",
+        False,
+        default_cp_re,
+        re.compile(r"at (tests/[^\s:]+\.rs:\d+)"),
+    )
+    assert_eq(cat, "assertion failure", f"Expected L5b checkpoint kill, got {cat}: {detail}")
+    assert "L5b[tp_reverse]" in detail, detail
+    print("[PASS] T2c: prefix-sharing copy_dir (ws -> wsm), sibling boundary, and L5b checkpoint tag")
+
 
 def test_p1_timeout_process_group(scratch: pathlib.Path) -> None:
     sys.path.insert(0, str(REPO_ROOT / "shared/scripts"))
@@ -384,7 +462,92 @@ def test_p2_verifier_baseline(scratch: pathlib.Path) -> None:
     assert_eq(r_mod.returncode, 1, "modified mod model must fail compare")
     assert "MODEL_MODIFIED" in r_mod.stdout
 
-    print("[PASS] T4: verifier_baseline.py catches weakening & mod model edits while allowing strengthening")
+    # Weakening 4: reduce assertion count
+    no_assert = VERIFIER_RS.replace('prop_assert_eq!(dec, Ok(hdr), "L3[decode_roundtrip]");', "let _ = dec;")
+    assert no_assert != VERIFIER_RS
+    vf.write_text(no_assert, encoding="utf-8")
+    r_assert = run([sys.executable, "-B", script, "compare", str(rec)])
+    assert_eq(r_assert.returncode, 1, "removed assertion must fail compare")
+    assert "WEAKENING reduced assertion count" in r_assert.stdout, r_assert.stdout
+
+    # Weakening 5: add prop_filter domain narrowing
+    with_filter = VERIFIER_RS.replace("cap in 0usize..=6", 'cap in (0usize..=6).prop_filter("nonzero", |&c| c > 0)')
+    assert with_filter != VERIFIER_RS
+    vf.write_text(with_filter, encoding="utf-8")
+    r_filt = run([sys.executable, "-B", script, "compare", str(rec)])
+    assert_eq(r_filt.returncode, 1, "added prop_filter must fail compare")
+    assert "WEAKENING increased prop_filter count" in r_filt.stdout, r_filt.stdout
+
+    # Body audit: changing predicate inside proptest fn without lowering assert_count flags REVIEW_NEEDED
+    body_weak = VERIFIER_RS.replace(
+        'prop_assert_eq!(got, exp, "L1[push_result] seq={} next={} cap={}", seq, m.next_seq, m.cap);',
+        'prop_assert_eq!(got.is_ok(), exp.is_ok(), "L1[push_result] seq={} next={} cap={}", seq, m.next_seq, m.cap);',
+    )
+    assert body_weak != VERIFIER_RS
+    vf.write_text(body_weak, encoding="utf-8")
+    r_body = run([sys.executable, "-B", script, "compare", str(rec)])
+    assert "REVIEW_NEEDED" in r_body.stdout and "BODY_MODIFIED prop_reorder_buffer_laws" in r_body.stdout, (
+        f"Expected BODY_MODIFIED notice:\n{r_body.stdout}"
+    )
+    r_strict = run([sys.executable, "-B", script, "compare", "--strict-bodies", str(rec)])
+    assert_eq(r_strict.returncode, 1, "--strict-bodies must fail on modified test body")
+
+    # External model / support file tracking (both explicit support file and auto-discovered `mod model;`)
+    ext_dir = vdir / "external-model"
+    ext_dir.mkdir()
+    ext_verifier = ext_dir / "ext_verifier.rs"
+    ext_model = ext_dir / "model.rs"
+    ext_support = ext_dir / "support_model.rs"
+    ext_rec = ext_dir / "baseline.json"
+    ext_model.write_text("pub fn expected(x: i32) -> i32 { x + 1 }\n", encoding="utf-8")
+    ext_support.write_text("pub fn helper(x: i32) -> i32 { x * 2 }\n", encoding="utf-8")
+    ext_verifier.write_text(
+        "//! Adopted Laws:\n//! - L1: exact.\nmod model;\nproptest! {\n    #[test]\n    fn prop_l1(x in 0i32..10) { prop_assert_eq!(model::expected(x), x + 1); }\n}\n",
+        encoding="utf-8",
+    )
+    r_ext_rec = run([sys.executable, "-B", script, "record", str(ext_rec), str(ext_verifier), str(ext_support)])
+    assert_eq(r_ext_rec.returncode, 0, f"ext record failed: {r_ext_rec.stderr}")
+    assert_eq(
+        run([sys.executable, "-B", script, "compare", str(ext_rec)]).returncode,
+        0,
+        "unchanged external model baseline must pass",
+    )
+
+    # Mutate auto-discovered external `mod model;` file
+    ext_model.write_text("pub fn expected(x: i32) -> i32 { x + 2 }\n", encoding="utf-8")
+    r_ext_m = run([sys.executable, "-B", script, "compare", str(ext_rec)])
+    assert_eq(r_ext_m.returncode, 1, "modified external mod model file must fail compare")
+    assert "MODEL_MODIFIED" in r_ext_m.stdout, r_ext_m.stdout
+    ext_model.write_text("pub fn expected(x: i32) -> i32 { x + 1 }\n", encoding="utf-8")
+
+    # Mutate explicitly recorded external support file
+    ext_support.write_text("pub fn helper(x: i32) -> i32 { x * 3 }\n", encoding="utf-8")
+    r_ext_s = run([sys.executable, "-B", script, "compare", str(ext_rec)])
+    assert_eq(r_ext_s.returncode, 1, "modified support model file must fail compare")
+    assert "MODEL_MODIFIED" in r_ext_s.stdout, r_ext_s.stdout
+
+    # Parent-relative #[path = "../parent_model.rs"] mod model; must not crash on relative_to
+    sub_dir = ext_dir / "nested"
+    sub_dir.mkdir()
+    parent_model = ext_dir / "parent_model.rs"
+    parent_model.write_text("pub fn f() -> i32 { 1 }\n", encoding="utf-8")
+    nested_v = sub_dir / "nested_verifier.rs"
+    nested_v.write_text(
+        '#[path = "../parent_model.rs"]\nmod model;\nproptest! {\n    #[test]\n    fn prop_p(x in 0..2i32) { prop_assert_eq!(model::f() + x, 1 + x); }\n}\n',
+        encoding="utf-8",
+    )
+    nested_rec = sub_dir / "baseline.json"
+    assert_eq(
+        run([sys.executable, "-B", script, "record", str(nested_rec), str(nested_v)]).returncode,
+        0,
+        "parent-relative #[path] record must succeed",
+    )
+    parent_model.write_text("pub fn f() -> i32 { 2 }\n", encoding="utf-8")
+    r_parent = run([sys.executable, "-B", script, "compare", str(nested_rec)])
+    assert_eq(r_parent.returncode, 1, "parent-relative #[path] model edit must fail compare")
+    assert "MODEL_MODIFIED" in r_parent.stdout, r_parent.stdout
+
+    print("[PASS] T4: verifier_baseline.py catches weakening, body edits & external model edits while allowing strengthening")
 
 
 def test_no_pycache() -> None:
