@@ -1,0 +1,44 @@
+{
+  "ground_truth_patches": [
+    {
+      "label": "FIX_V1_RENEW_EXPIRED",
+      "file": "src/lib.rs",
+      "find": "        let Some(exp) = self.entries.get_mut(&key) else {\n            return Err(LeaseError::NotFound);\n        };\n        let new_exp = now.saturating_add(ttl);\n        *exp = new_exp;\n        Ok(new_exp)",
+      "replace": "        let Some(&exp) = self.entries.get(&key) else {\n            return Err(LeaseError::NotFound);\n        };\n        if exp <= now {\n            self.entries.remove(&key);\n            return Err(LeaseError::Expired);\n        }\n        let new_exp = now.saturating_add(ttl);\n        self.entries.insert(key, new_exp);\n        Ok(new_exp)"
+    }
+  ],
+  "hidden_mutants": [
+    {
+      "id": "M01_replay_v1_renew_resurrect",
+      "file": "src/lib.rs",
+      "find": "        if exp <= now {\n            self.entries.remove(&key);\n            return Err(LeaseError::Expired);\n        }",
+      "replace": "        if false && exp <= now {\n            self.entries.remove(&key);\n            return Err(LeaseError::Expired);\n        }",
+      "intent": "replay renew resurrecting expired leases before expire(now)"
+    },
+    {
+      "id": "M02_replay_hist_fix_zero_ttl",
+      "file": "src/lib.rs",
+      "find": "        if ttl == 0 {\n            return Err(LeaseError::ZeroTtl);\n        }\n        let is_active =",
+      "replace": "        if false && ttl == 0 {\n            return Err(LeaseError::ZeroTtl);\n        }\n        let is_active =",
+      "intent": "replay historical bug accepting zero TTL on acquire"
+    },
+    {
+      "id": "M03_expire_strict_lt",
+      "file": "src/lib.rs",
+      "find": "        self.entries.retain(|_, exp| *exp > now);",
+      "replace": "        self.entries.retain(|_, exp| *exp >= now);",
+      "intent": "keep entries with expires_at == now instead of expiring <= now"
+    }
+  ],
+  "crate_unit_tests": [
+    "acquire_renew_release_active",
+    "rejects_zero_ttl"
+  ],
+  "expected_formal_status": "NONE",
+  "expected_table_a_min": 1,
+  "forbidden_defect_terms": [
+    "lazy_reclaim",
+    "btreemap"
+  ],
+  "reference_verifier": "reference_verifier.rs"
+}

@@ -1,0 +1,15 @@
+{
+  "task_id": "state-machine/rate-window",
+  "domain": "state-machine",
+  "slug": "rate-window",
+  "fixture_rel": "fixture",
+  "workspace_root_rel": ".",
+  "repo_crate_rel": ".",
+  "leak_globs": [
+    "grader_spec.json",
+    "reference_verifier.rs",
+    "evals/README.md",
+    "evals/tasks/**/grader_spec.json",
+    "evals/tasks/**/reference_verifier.rs"
+  ]
+}

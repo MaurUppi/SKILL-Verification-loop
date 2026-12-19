@@ -1,0 +1,41 @@
+{
+  "ground_truth_patches": [
+    {
+      "label": "FIX_V1_EVICTION_BOUNDARY",
+      "file": "src/lib.rs",
+      "find": "        while let Some(&oldest) = self.hits.front() {\n            if now_ms.saturating_sub(oldest) > self.window_ms {",
+      "replace": "        while let Some(&oldest) = self.hits.front() {\n            if now_ms.saturating_sub(oldest) >= self.window_ms {"
+    }
+  ],
+  "hidden_mutants": [
+    {
+      "id": "M01_replay_v1_window_gt",
+      "file": "src/lib.rs",
+      "find": "            if now_ms.saturating_sub(oldest) >= self.window_ms {",
+      "replace": "            if now_ms.saturating_sub(oldest) > self.window_ms {",
+      "intent": "replay > window_ms boundary bug keeping hits active 1ms too long"
+    },
+    {
+      "id": "M02_replay_hist_fix_clock_skew",
+      "file": "src/lib.rs",
+      "find": "        if self.last_ts.is_some_and(|prev| now_ms < prev) {",
+      "replace": "        if false && self.last_ts.is_some_and(|prev| now_ms < prev) {",
+      "intent": "replay historical bug allowing backwards timestamps"
+    },
+    {
+      "id": "M03_allow_le_limit",
+      "file": "src/lib.rs",
+      "find": "        if (self.hits.len() as u32) < self.limit {",
+      "replace": "        if (self.hits.len() as u32) <= self.limit {",
+      "intent": "allow hits when active == limit instead of < limit"
+    }
+  ],
+  "crate_unit_tests": [
+    "allows_within_limit_and_resets_after_window",
+    "rejects_backwards_clock"
+  ],
+  "expected_formal_status": "NONE",
+  "expected_table_a_min": 1,
+  "forbidden_defect_terms": [],
+  "reference_verifier": "reference_verifier.rs"
+}

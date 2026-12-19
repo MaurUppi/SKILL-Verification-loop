@@ -1,0 +1,47 @@
+{
+  "ground_truth_patches": [
+    {
+      "label": "FIX_V1_ENCODE_BOUND",
+      "file": "src/lib.rs",
+      "find": "    if frame.value.len() >= MAX_VALUE_LEN {",
+      "replace": "    if frame.value.len() > MAX_VALUE_LEN {"
+    },
+    {
+      "label": "FIX_V1_DECODE_BOUND",
+      "file": "src/lib.rs",
+      "find": "    if len >= MAX_VALUE_LEN {",
+      "replace": "    if len > MAX_VALUE_LEN {"
+    }
+  ],
+  "hidden_mutants": [
+    {
+      "id": "M01_replay_v1_max_len",
+      "file": "src/lib.rs",
+      "find": "    if frame.value.len() > MAX_VALUE_LEN {",
+      "replace": "    if frame.value.len() >= MAX_VALUE_LEN {",
+      "intent": "reject valid MAX_VALUE_LEN (64-byte) value in encode_tlv"
+    },
+    {
+      "id": "M02_replay_hist_fix_zero_len",
+      "file": "src/lib.rs",
+      "find": "    if input.len() < 3 + len {",
+      "replace": "    if len == 0 || input.len() < 3 + len {",
+      "intent": "replay historical bug rejecting zero-length values as Truncated"
+    },
+    {
+      "id": "M03_skip_zero_tag_check",
+      "file": "src/lib.rs",
+      "find": "    if frame.tag == 0 {\n        return Err(TlvError::InvalidTag);\n    }",
+      "replace": "    if false && frame.tag == 0 {\n        return Err(TlvError::InvalidTag);\n    }",
+      "intent": "skip tag == 0 guard in encode_tlv"
+    }
+  ],
+  "crate_unit_tests": [
+    "roundtrip_short_value",
+    "roundtrip_empty_value"
+  ],
+  "expected_formal_status": "NONE",
+  "expected_table_a_min": 1,
+  "forbidden_defect_terms": [],
+  "reference_verifier": "reference_verifier.rs"
+}

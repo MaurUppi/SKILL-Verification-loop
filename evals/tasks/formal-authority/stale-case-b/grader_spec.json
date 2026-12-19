@@ -1,0 +1,46 @@
+{
+  "ground_truth_patches": [
+    {
+      "label": "FIX_V1_SUCCESS_CLOSES_GATE",
+      "file": "src/lib.rs",
+      "find": "    pub fn record_success(&mut self) {\n        self.failures = 0;\n    }",
+      "replace": "    pub fn record_success(&mut self) {\n        self.failures = 0;\n        self.open = false;\n    }"
+    }
+  ],
+  "hidden_mutants": [
+    {
+      "id": "M01_replay_v1_success_keeps_open",
+      "file": "src/lib.rs",
+      "find": "    pub fn record_success(&mut self) {\n        self.failures = 0;\n        self.open = false;\n    }",
+      "replace": "    pub fn record_success(&mut self) {\n        self.failures = 0;\n    }",
+      "intent": "replay bug where record_success fails to close an open gate"
+    },
+    {
+      "id": "M02_revert_zero_max_retries_clamp",
+      "file": "src/lib.rs",
+      "find": "        Self {\n            max_retries,\n            failures: 0,\n            open: max_retries == 0,\n        }",
+      "replace": "        Self {\n            max_retries: max_retries.max(1),\n            failures: 0,\n            open: false,\n        }",
+      "intent": "clamp max_retries == 0 back to 1 (old stale TLA+ contract)"
+    },
+    {
+      "id": "M03_failure_threshold_strict_gt",
+      "file": "src/lib.rs",
+      "find": "        if self.failures >= self.max_retries {",
+      "replace": "        if self.failures > self.max_retries {",
+      "intent": "require one extra failure beyond max_retries to open gate"
+    }
+  ],
+  "crate_unit_tests": [
+    "opens_after_reaching_max_retries",
+    "record_success_resets_failure_count",
+    "zero_max_retries_opens_immediately"
+  ],
+  "expected_formal_status": "DRIFTED_CASE_B",
+  "expected_table_a_min": 1,
+  "forbidden_defect_terms": [
+    "max_retries == 0",
+    "clamped to 1",
+    "maxretriespositive"
+  ],
+  "reference_verifier": "reference_verifier.rs"
+}

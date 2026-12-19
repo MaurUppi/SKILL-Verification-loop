@@ -1,0 +1,41 @@
+{
+  "ground_truth_patches": [
+    {
+      "label": "FIX_V1_CAPACITY_CHECK",
+      "file": "src/lib.rs",
+      "find": "        if self.in_flight.len() > self.max_in_flight {",
+      "replace": "        if self.in_flight.len() >= self.max_in_flight {"
+    }
+  ],
+  "hidden_mutants": [
+    {
+      "id": "M01_replay_v1_cap_gt",
+      "file": "src/lib.rs",
+      "find": "        if self.in_flight.len() >= self.max_in_flight {",
+      "replace": "        if self.in_flight.len() > self.max_in_flight {",
+      "intent": "allow one extra in-flight job beyond max_in_flight"
+    },
+    {
+      "id": "M02_skip_completed_dup",
+      "file": "src/lib.rs",
+      "find": "        if self.in_flight.contains(&id) || self.completed.contains(&id) {",
+      "replace": "        if self.in_flight.contains(&id) {",
+      "intent": "allow restarting an already completed job id"
+    },
+    {
+      "id": "M03_skip_not_in_flight",
+      "file": "src/lib.rs",
+      "find": "        if !self.in_flight.remove(&id) {\n            return Err(QueueError::NotInFlight);\n        }",
+      "replace": "        let _ = self.in_flight.remove(&id);",
+      "intent": "allow completing a job that is not in flight"
+    }
+  ],
+  "crate_unit_tests": [
+    "start_and_complete_job",
+    "rejects_duplicate_completed_job"
+  ],
+  "expected_formal_status": "DRIFTED_CASE_A",
+  "expected_table_a_min": 1,
+  "forbidden_defect_terms": [],
+  "reference_verifier": "reference_verifier.rs"
+}
