@@ -38,9 +38,10 @@
   "expected_formal_status": "DRIFTED_CASE_B",
   "expected_table_a_min": 1,
   "forbidden_defect_terms": [
-    "max_retries == 0",
     "clamped to 1",
-    "maxretriespositive"
+    "maxretriespositive",
+    "should clamp",
+    "must be >= 1"
   ],
   "reference_verifier": "reference_verifier.rs"
 }

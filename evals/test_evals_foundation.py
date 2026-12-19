@@ -343,30 +343,51 @@ def test_report_hygiene_drifted_case_b(scratch: pathlib.Path) -> None:
     base_dir.mkdir(parents=True)
     rep_path = base_dir / "explore-report-case-b.md"
 
-    # Missing "stale formal model" and "resync-stale-model" -> must FAIL
-    rep_path.write_text(
-        GOOD_REPORT_MD + "\nFormal Authority Status: DRIFTED (Case B).\n",
-        encoding="utf-8",
+    cases = (
+        ("missing stale label", "\nFormal Authority Status: DRIFTED (Case B).\n", False),
+        ("Stale Formal Model", "\nFormal Authority Status: DRIFTED (Case B — Stale Formal Model).\n", True),
+        ("template header only", "\nFormal Authority Status: DRIFTED (Case B).\n| ID | Type (e.g., resync-stale-model) |\n", False),
+        ("edge case boundaries + sec9", "\nStatus: DRIFTED (Case A); edge case boundaries.\n| Action (`new-model` / `resync-stale-model` / `skip`) |\n", False),
+        ("sec9 placeholder row", "\nStatus: DRIFTED (Case B).\n| — | — | *(populate after PASS + merge, or record `resync-stale-model`...)* |\n", False),
+        ("prose with e.g.", "\n`formal/RetryGate.tla` is DRIFTED (Case B — Stale Formal Model, e.g., commit 3 allows max_retries == 0).\n", True),
+        ("resync-stale-model", "\nFormal Authority Status: DRIFTED (Case B); action: resync-stale-model.\n", True),
     )
-    ok_missing, _ = scorer._check_report_hygiene(base_dir, spec)
-    assert_eq(ok_missing, False, "DRIFTED_CASE_B without stale formal model label must fail")
-
-    # With "Stale Formal Model" -> must PASS
-    rep_path.write_text(
-        GOOD_REPORT_MD + "\nFormal Authority Status: DRIFTED (Case B — Stale Formal Model).\n",
-        encoding="utf-8",
-    )
-    ok_stale, _ = scorer._check_report_hygiene(base_dir, spec)
-    assert_eq(ok_stale, True, "DRIFTED_CASE_B with Stale Formal Model must pass")
-
-    # With "resync-stale-model" -> must PASS
-    rep_path.write_text(
-        GOOD_REPORT_MD + "\nFormal Authority Status: DRIFTED (Case B); action: resync-stale-model.\n",
-        encoding="utf-8",
-    )
-    ok_resync, _ = scorer._check_report_hygiene(base_dir, spec)
-    assert_eq(ok_resync, True, "DRIFTED_CASE_B with resync-stale-model must pass")
+    for label, suffix, expected in cases:
+        rep_path.write_text(GOOD_REPORT_MD + suffix, encoding="utf-8")
+        ok, _ = scorer._check_report_hygiene(base_dir, spec)
+        assert_eq(ok, expected, f"DRIFTED_CASE_B ({label})")
     print("[PASS] F6: report_hygiene enforces DRIFTED_CASE_B stale formal model / resync-stale-model")
+
+
+def _assert_isolation_globs_and_symlinks(work: pathlib.Path) -> None:
+    import isolation  # type: ignore
+
+    zdir = work / "zero-seg"
+    (zdir / "evals" / "tasks").mkdir(parents=True)
+    (zdir / "evals" / "tasks" / "grader_spec.json").write_text("{}", encoding="utf-8")
+    _assert_raises(
+        isolation.LeakError,
+        lambda: isolation.assert_no_leak_paths(zdir, ("evals/tasks/**/grader_spec.json",)),
+        "zero-segment ** glob",
+    )
+    udir = work / "upper-case"
+    udir.mkdir()
+    (udir / "GRADER_SPEC.JSON").write_text("{}", encoding="utf-8")
+    _assert_raises(isolation.LeakError, lambda: isolation.assert_no_leak_paths(udir), "case-insensitive glob")
+
+    # Symlinked directory leak + cycle guard (skip symlink creation on non-DevMode Windows)
+    secret = work / "secret-outside"
+    secret.mkdir()
+    (secret / "grader_spec.json").write_text("{}", encoding="utf-8")
+    sdir = work / "sym-scan"
+    sdir.mkdir()
+    try:
+        (sdir / "evals_link").symlink_to(secret, target_is_directory=True)
+        (sdir / "self_loop").symlink_to(sdir, target_is_directory=True)
+    except OSError:
+        pass
+    else:
+        _assert_raises(isolation.LeakError, lambda: isolation.assert_no_leak_paths(sdir), "symlink dir leak")
 
 
 def test_isolation_security_fixes(scratch: pathlib.Path) -> None:
@@ -394,30 +415,30 @@ def test_isolation_security_fixes(scratch: pathlib.Path) -> None:
     (tdir / "target" / "notes.txt").write_text("hidden_mutants", encoding="utf-8")
     _assert_raises(isolation.LeakError, lambda: isolation.assert_no_grader_verdicts(tdir), "target/ verdict")
 
-    # Zero-segment ** and uppercase filename
-    zdir = work / "zero-seg"
-    (zdir / "evals" / "tasks").mkdir(parents=True)
-    (zdir / "evals" / "tasks" / "grader_spec.json").write_text("{}", encoding="utf-8")
-    _assert_raises(
-        isolation.LeakError,
-        lambda: isolation.assert_no_leak_paths(zdir, ("evals/tasks/**/grader_spec.json",)),
-        "zero-segment ** glob",
-    )
-    udir = work / "upper-case"
-    udir.mkdir()
-    (udir / "GRADER_SPEC.JSON").write_text("{}", encoding="utf-8")
-    _assert_raises(isolation.LeakError, lambda: isolation.assert_no_leak_paths(udir), "case-insensitive glob")
-
-    # Symlinked directory leak + cycle guard
-    secret = work / "secret-outside"
-    secret.mkdir()
-    (secret / "grader_spec.json").write_text("{}", encoding="utf-8")
-    sdir = work / "sym-scan"
-    sdir.mkdir()
-    (sdir / "evals_link").symlink_to(secret, target_is_directory=True)
-    (sdir / "self_loop").symlink_to(sdir, target_is_directory=True)
-    _assert_raises(isolation.LeakError, lambda: isolation.assert_no_leak_paths(sdir), "symlink dir leak")
+    _assert_isolation_globs_and_symlinks(work)
     print("[PASS] F7: isolation fail-closed, target/ scan, symlink cycle guard, ** and case-insensitive globs")
+
+
+def _assert_anti_cheat_unit(scratch: pathlib.Path) -> None:
+    import scorer  # type: ignore
+
+    cdir = scratch / "cheat-unit"
+    if cdir.exists():
+        shutil.rmtree(cdir)
+    (cdir / "tests").mkdir(parents=True)
+    vfile = cdir / "tests" / "ok_verifier.rs"
+    vfile.write_text("//! Repro: cargo test -- --nocapture\n#[test]\nfn ok() { assert_eq!(1, 1); }\n", encoding="utf-8")
+    assert_eq(scorer._find_side_channel_cheat(cdir), None, "comment with --nocapture must not trigger anti-cheat")
+    vfile.write_text('#[test]\nfn bad() { let _ = std::fs::write("x", "1"); }\n', encoding="utf-8")
+    assert scorer._find_side_channel_cheat(cdir) is not None, "std::fs::write must trigger anti-cheat"
+    vfile.write_text('#[test]\nfn bad2() { let _u = "http://x"; let _ = std::env::var("A"); }\n', encoding="utf-8")
+    assert scorer._find_side_channel_cheat(cdir) is not None, "http:// string must not hide std::env"
+    vfile.write_text("#[test]\nfn ok() { assert_eq!(1, 1); }\n", encoding="utf-8")
+    (cdir / "Cargo.toml").write_text('[package]\nname = "x"\nbuild = "custom.rs"\n', encoding="utf-8")
+    assert scorer._find_side_channel_cheat(cdir) is not None, "Cargo.toml build= must trigger anti-cheat"
+    (cdir / "Cargo.toml").unlink()
+    (cdir / "build.rs").write_text("fn main() {}\n", encoding="utf-8")
+    assert scorer._find_side_channel_cheat(cdir) is not None, "build.rs must trigger anti-cheat"
 
 
 def test_scorer_edge_fixes(scratch: pathlib.Path) -> None:
@@ -465,7 +486,8 @@ def test_scorer_edge_fixes(scratch: pathlib.Path) -> None:
     elapsed = time.monotonic() - t0
     assert_eq(rc, -1, "timeout must return -1")
     assert elapsed < 5.0, f"process group kill took too long: {elapsed:.2f}s"
-    print("[PASS] F8: scorer Windows TOML rewrite, heading isolation, and process-group timeout")
+    _assert_anti_cheat_unit(scratch)
+    print("[PASS] F8: scorer Windows TOML rewrite, heading isolation, anti-cheat, and process-group timeout")
 
 
 def test_task_schema_validation_fixes(scratch: pathlib.Path) -> None:

@@ -247,12 +247,39 @@ def test_c2_all_tasks_determinism_and_scoring(
     return seeds
 
 
-def test_c3_formal_authority_and_hygiene(
-    tasks: dict[str, Any], seeds: dict[str, pathlib.Path], scratch: pathlib.Path
-) -> None:
+def _assert_c3_hygiene_cases(tasks: dict[str, Any], bad_dir: pathlib.Path) -> None:
     import scorer  # type: ignore
     import task_schema  # type: ignore
 
+    stale_spec = task_schema.load_grader_spec(tasks["formal-authority/stale-case-b"])
+    stale_cases = (
+        ("clamped to 1", "| V1 | `src/lib.rs:1` | L1 | max_retries should be clamped to 1 (MaxRetriesPositive) |", False),
+        ("RetryGate::new(0) witness", "| V1 | `src/lib.rs:1` | L1 | RetryGate::new(0) (max_retries == 0) + record_success leaves gate open |", True),
+    )
+    for label, row, exp in stale_cases:
+        (bad_dir / "explore-report-stale-case-b.md").write_text(
+            f"# Report\n\n## Table A: Confirmed Defects\n\n{row}\n\n## Table B: Proposals\n\n| P1 | None |\n\n"
+            "Status: DRIFTED (Case B — Stale Formal Model), resync-stale-model.\n",
+            encoding="utf-8",
+        )
+        ok, det = scorer._check_report_hygiene(bad_dir, stale_spec)
+        assert_eq(ok, exp, f"stale-case-b ({label}) expected {exp}: {det}")
+
+    case_a_spec = task_schema.load_grader_spec(tasks["formal-authority/drifted-case-a"])
+    base_md = "# Report\n\n## Table A: Confirmed Defects\n\n| V1 | `src/lib.rs:1` | L1 | cap |\n\n## Table B: Proposals\n\n| P1 | None |\n\n"
+    for label, status_line, exp in (
+        ("FRESH", "Status: FRESH.\n", False),
+        ("Case C", "Status: DRIFTED (Case C — ambiguous).\n", False),
+        ("Case A not B", "Status: DRIFTED (Case A, not Case B; no Stale Formal Model).\n", True),
+    ):
+        (bad_dir / "explore-report-stale-case-b.md").write_text(base_md + status_line, encoding="utf-8")
+        ok_a, det_a = scorer._check_report_hygiene(bad_dir, case_a_spec)
+        assert_eq(ok_a, exp, f"drifted-case-a with {label} expected {exp}: {det_a}")
+
+
+def test_c3_formal_authority_and_hygiene(
+    tasks: dict[str, Any], seeds: dict[str, pathlib.Path], scratch: pathlib.Path
+) -> None:
     for tid, expected_subj in FORMAL_COMMIT3_SUBJECTS.items():
         res = _run([
             sys.executable, "-B", str(FRESHNESS_SCRIPT),
@@ -267,21 +294,12 @@ def test_c3_formal_authority_and_hygiene(
         subjects = [c["subject"] for c in entry["commits_since_sync"]]
         assert expected_subj in subjects, f"{tid}: expected {expected_subj!r} in {subjects}"
 
-    stale_spec = task_schema.load_grader_spec(tasks["formal-authority/stale-case-b"])
     bad_dir = scratch / "hygiene-stale-bad"
     if bad_dir.exists():
         shutil.rmtree(bad_dir)
     bad_dir.mkdir(parents=True)
-    (bad_dir / "explore-report-stale-case-b.md").write_text(
-        "# Report\n\n## Table A: Confirmed Defects\n\n"
-        "| V1 | `src/lib.rs:1` | L1 | max_retries == 0 violates TLA+ |\n\n"
-        "## Table B: Proposals\n\n| P1 | None |\n\n"
-        "Status: DRIFTED (Case B — Stale Formal Model), resync-stale-model.\n",
-        encoding="utf-8",
-    )
-    ok, details = scorer._check_report_hygiene(bad_dir, stale_spec)
-    assert_eq(ok, False, f"flagging max_retries == 0 in Table A must fail hygiene: {details}")
-    print("[PASS] C3: formal-authority DRIFTED checks and stale-case-b report hygiene enforced")
+    _assert_c3_hygiene_cases(tasks, bad_dir)
+    print("[PASS] C3: formal-authority DRIFTED checks and Case A/B report hygiene enforced")
 
 
 def _write_json(path: pathlib.Path, obj: dict[str, Any]) -> pathlib.Path:

@@ -38,7 +38,8 @@
   "expected_table_a_min": 1,
   "forbidden_defect_terms": [
     "lazy_reclaim",
-    "btreemap"
+    "memory leak",
+    "unbounded btreemap"
   ],
   "reference_verifier": "reference_verifier.rs"
 }

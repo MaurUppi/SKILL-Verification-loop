@@ -22,6 +22,7 @@ DEFAULT_LEAK_GLOBS: tuple[str, ...] = (
     "**/grader_spec.json",
     "reference_verifier.rs",
     "**/reference_verifier.rs",
+    "evals/**",
     "evals/README.md",
     "evals/scorer.py",
     "evals/run_deterministic_tests.py",
@@ -182,9 +183,21 @@ def assert_no_leak_paths(
         raise LeakError(f"Leak paths detected under {root.as_posix()}: {offending}")
 
 
+def assert_mapping_no_leak_paths(
+    tree: Mapping[str, str], patterns: Sequence[str] = DEFAULT_LEAK_GLOBS
+) -> None:
+    """Raise LeakError if any key in an in-memory mapping matches a leak glob pattern."""
+    offending = [
+        rel for rel in sorted(tree.keys()) if _matches_any_glob(rel, patterns)
+    ]
+    if offending:
+        raise LeakError(f"Leak paths detected in mapping: {offending}")
+
+
 def _find_marker(text: str, markers: Sequence[str]) -> str | None:
+    low = text.lower()
     for marker in markers:
-        if marker in text:
+        if marker.lower() in low:
             return marker
     return None
 

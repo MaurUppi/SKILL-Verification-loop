@@ -7,6 +7,7 @@ import argparse
 import os
 import pathlib
 import shutil
+import stat
 import subprocess
 import sys
 from typing import Callable
@@ -67,15 +68,24 @@ def _replace_once(text: str, old: str, new: str, label: str) -> str:
     return text.replace(old, new, 1)
 
 
+def _handle_remove_readonly(func: Callable[..., object], path: str, _exc: BaseException) -> None:
+    os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+    func(path)
+
+
+def rmtree_safe(path: pathlib.Path) -> None:
+    if path.exists():
+        shutil.rmtree(path, onexc=_handle_remove_readonly)
+
+
 def _copy_fixture(
     fixture_dir: pathlib.Path, out_dir: pathlib.Path, extra_ignores: tuple[str, ...] = ()
 ) -> None:
-    if out_dir.exists():
-        shutil.rmtree(out_dir)
+    rmtree_safe(out_dir)
     shutil.copytree(
         fixture_dir,
         out_dir,
-        ignore=shutil.ignore_patterns("target", ".git", "Cargo.lock", *extra_ignores),
+        ignore=shutil.ignore_patterns("target", ".git", "Cargo.lock", ".DS_Store", *extra_ignores),
     )
 
 

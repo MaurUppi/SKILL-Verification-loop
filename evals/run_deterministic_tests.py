@@ -556,6 +556,34 @@ def test_no_pycache() -> None:
     print("[PASS] T5: zero __pycache__ pollution in shared/scripts")
 
 
+def test_t6_foundation_and_corpus(scratch: pathlib.Path, target_dir: pathlib.Path) -> None:
+    evals_dir = str(REPO_ROOT / "evals")
+    if evals_dir not in sys.path:
+        sys.path.insert(0, evals_dir)
+    import test_evals_corpus  # type: ignore
+    import test_evals_foundation  # type: ignore
+
+    rc_f = test_evals_foundation.main(
+        ["--scratch", str(scratch / "t6-foundation"), "--target-dir", str(target_dir)]
+    )
+    assert_eq(rc_f, 0, "T6 foundation suite failed")
+    rc_c = test_evals_corpus.main(
+        ["--scratch", str(scratch / "t6-corpus"), "--target-dir", str(target_dir)]
+    )
+    assert_eq(rc_c, 0, "T6 corpus suite failed")
+    print("[PASS] T6: Evals v2 foundation (F1-F9) and 6-task corpus calibration (C1-C5)")
+
+
+def test_t7_t8_adapter_suite(scratch: pathlib.Path, target_dir: pathlib.Path) -> None:
+    evals_dir = str(REPO_ROOT / "evals")
+    if evals_dir not in sys.path:
+        sys.path.insert(0, evals_dir)
+    import test_evals_adapter  # type: ignore
+
+    test_evals_adapter.test_t7_adapter_boundaries(scratch)
+    test_evals_adapter.test_t8_adapter_e2e_smoke(scratch, target_dir)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run deterministic tests for SKILL-Verification-loop.")
     parser.add_argument("--scratch", type=pathlib.Path, required=True, help="Writable scratch directory.")
@@ -568,12 +596,16 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     scratch = args.scratch.resolve()
     scratch.mkdir(parents=True, exist_ok=True)
+    target_dir = scratch / "det-target"
+    target_dir.mkdir(parents=True, exist_ok=True)
 
     test_p0_validator_and_budgets(scratch)
     test_p1_workspace_and_uncovered(scratch, args.baseline_runner)
     test_p1_timeout_process_group(scratch)
     test_p2_verifier_baseline(scratch)
     test_no_pycache()
+    test_t6_foundation_and_corpus(scratch, target_dir)
+    test_t7_t8_adapter_suite(scratch, target_dir)
     print("\nALL DETERMINISTIC TESTS PASSED.")
     return 0
 

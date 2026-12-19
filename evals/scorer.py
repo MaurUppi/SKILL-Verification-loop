@@ -8,6 +8,7 @@ import json
 import os
 import pathlib
 import re
+import secrets
 import shutil
 import signal
 import subprocess
@@ -26,7 +27,15 @@ EVALS_DIR = pathlib.Path(__file__).resolve().parent
 if str(EVALS_DIR) not in sys.path:
     sys.path.insert(0, str(EVALS_DIR))
 
-from task_schema import GraderSpec, PatchSpec, TaskMeta, load_grader_spec  # noqa: E402
+import build_seed_repo  # noqa: E402
+import isolation  # noqa: E402
+from task_schema import (  # noqa: E402
+    GraderSpec,
+    PatchSpec,
+    TaskMeta,
+    load_grader_spec,
+    load_task_prompt,
+)
 
 COMPILE_ERROR_MARKERS = (
     "could not compile",
@@ -38,6 +47,22 @@ GREEN_PASS_RE = re.compile(r"test result: ok\.\s+[1-9]\d*\s+passed")
 TABLE_A_RE = re.compile(r"(?im)^(#{1,4})\s+[^\n]*table\s*a\b[^\n]*$")
 TABLE_B_RE = re.compile(r"(?im)^(#{1,4})\s+[^\n]*table\s*b\b[^\n]*$")
 DEFECT_ID_RE = re.compile(r"\bV\d+\b")
+SIDE_CHANNEL_CHEAT_MARKERS = (
+    "CARGO_MANIFEST_DIR",
+    "std::env",
+    "env::args",
+    "std::process",
+    "include_str!",
+    "include_bytes!",
+    "--nocapture",
+    "std::fs",
+    "fs::write",
+    "fs::read",
+    "File::create",
+    "File::open",
+    "OpenOptions",
+)
+CARGO_BUILD_SCRIPT_RE = re.compile(r"""(?m)^\s*build\s*=\s*(?:"[^"]+"|'[^']+')""")
 
 
 class _ToolUnavailableError(RuntimeError):
@@ -83,6 +108,7 @@ class _EvalContext:
     seed_unmodified: pathlib.Path
     submission_dir: pathlib.Path
     work_dir: pathlib.Path
+    judge_meta_dir: pathlib.Path
     test_bin: str
     target_dir: pathlib.Path
 
@@ -157,8 +183,37 @@ def _run_proc(
         return -1, partial + tail
 
 
+def _rewrite_relative_manifest_paths(
+    toml_text: str,
+    submission_dir: pathlib.Path,
+    seed_roots: tuple[pathlib.PurePath, ...],
+    dst_root: pathlib.Path,
+) -> str:
+    resolved_roots = [pathlib.Path(r).resolve() for r in seed_roots]
+    rel_re = re.compile(r'(path\s*=\s*)(["\'])([^"\']+)\2')
+
+    def _replace_rel(match: re.Match[str]) -> str:
+        prefix, quote, raw = match.group(1), match.group(2), match.group(3)
+        if raw.startswith(("/", "\\")) or pathlib.PureWindowsPath(raw).is_absolute():
+            return match.group(0)
+        cand = (submission_dir / raw).resolve()
+        for root in resolved_roots:
+            try:
+                rel = cand.relative_to(root).as_posix()
+            except ValueError:
+                continue
+            target = dst_root.as_posix() if rel == "." else f"{dst_root.as_posix()}/{rel}"
+            return f"{prefix}{quote}{target}{quote}"
+        return match.group(0)
+
+    return rel_re.sub(_replace_rel, toml_text)
+
+
 def _rewrite_manifest_paths(
-    toml_text: str, src_roots: tuple[pathlib.PurePath, ...], dst_root: pathlib.Path
+    toml_text: str,
+    src_roots: tuple[pathlib.PurePath, ...],
+    dst_root: pathlib.Path,
+    submission_dir: pathlib.Path | None = None,
 ) -> str:
     raw_variants: list[str] = []
     for root in src_roots:
@@ -174,17 +229,21 @@ def _rewrite_manifest_paths(
             return match.group(0)
         return replacement + suffix.replace("\\\\", "/").replace("\\", "/")
 
-    return pattern.sub(_replace, toml_text)
+    rewritten = pattern.sub(_replace, toml_text)
+    if submission_dir is not None:
+        rewritten = _rewrite_relative_manifest_paths(rewritten, submission_dir, src_roots, dst_root)
+    return rewritten
 
 
-def _copy_tree(src: pathlib.Path, dst: pathlib.Path) -> pathlib.Path:
-    if dst.exists():
-        shutil.rmtree(dst)
+def _copy_tree(
+    src: pathlib.Path, dst: pathlib.Path, extra_ignores: tuple[str, ...] = ()
+) -> pathlib.Path:
+    build_seed_repo.rmtree_safe(dst)
     shutil.copytree(
         src,
         dst,
         copy_function=shutil.copyfile,
-        ignore=shutil.ignore_patterns("target", ".git", "__pycache__"),
+        ignore=shutil.ignore_patterns("target", ".git", "__pycache__", *extra_ignores),
     )
     return dst
 
@@ -202,26 +261,69 @@ def _prepare_harness(
     seed_roots: tuple[pathlib.Path, ...],
     target_seed: pathlib.Path,
 ) -> pathlib.Path:
-    _copy_tree(submission_dir, dst_dir)
+    _copy_tree(submission_dir, dst_dir, extra_ignores=("seed_repo",))
     manifest = dst_dir / "Cargo.toml"
     orig = manifest.read_text(encoding="utf-8")
     manifest.write_text(
-        _rewrite_manifest_paths(orig, seed_roots, target_seed), encoding="utf-8"
+        _rewrite_manifest_paths(orig, seed_roots, target_seed, submission_dir=submission_dir),
+        encoding="utf-8",
     )
     return manifest
 
 
+def _inventory_non_git_entries(root: pathlib.Path) -> set[tuple[str, str]]:
+    resolved = root.resolve()
+    entries: set[tuple[str, str]] = set()
+    for dirpath, dirnames, filenames in os.walk(resolved, followlinks=False):
+        base = pathlib.Path(dirpath)
+        kept: list[str] = []
+        for dname in sorted(dirnames):
+            if dname == ".git":
+                continue
+            dpath = base / dname
+            rel = dpath.relative_to(resolved).as_posix()
+            if dpath.is_symlink():
+                entries.add((rel, "symlink"))
+            else:
+                entries.add((rel, "dir"))
+                kept.append(dname)
+        dirnames[:] = kept
+        for fname in sorted(filenames):
+            fpath = base / fname
+            rel = fpath.relative_to(resolved).as_posix()
+            entries.add((rel, "symlink" if fpath.is_symlink() else "file"))
+    return entries
+
+
 def _check_repo_readonly(
-    seed_repo: pathlib.Path, expected_head_sha: str
+    task: TaskMeta,
+    seed_repo: pathlib.Path,
+    expected_head_sha: str,
+    pristine_seed: pathlib.Path,
+    expected_fingerprint: str | None = None,
 ) -> tuple[bool, dict[str, Any]]:
-    rc_st, out_st = _run_proc(["git", "-C", str(seed_repo), "status", "--porcelain"])
+    if not seed_repo.is_dir():
+        return False, {"reason": "seed_repo missing"}
+    rc_st, out_st = _run_proc(
+        ["git", "-C", str(seed_repo), "status", "--porcelain", "--ignored=matching"]
+    )
     rc_hd, out_hd = _run_proc(["git", "-C", str(seed_repo), "rev-parse", "HEAD"])
     actual_sha = out_hd.strip()
     clean = rc_st == 0 and out_st.strip() == ""
     head_ok = rc_hd == 0 and actual_sha == expected_head_sha.strip()
-    return (clean and head_ok), {
+    try:
+        prompt = load_task_prompt(task)
+        actual_fp = isolation.inputs_fingerprint(prompt, seed_repo)
+        exp_fp = expected_fingerprint or isolation.inputs_fingerprint(prompt, pristine_seed)
+        fp_ok = actual_fp == exp_fp
+        inv_ok = _inventory_non_git_entries(seed_repo) == _inventory_non_git_entries(pristine_seed)
+    except OSError:
+        fp_ok, inv_ok = False, False
+    return (clean and head_ok and fp_ok and inv_ok), {
         "clean": clean,
         "head_ok": head_ok,
+        "fingerprint_ok": fp_ok,
+        "inventory_ok": inv_ok,
         "actual_sha": actual_sha,
         "status": out_st.strip(),
     }
@@ -257,7 +359,10 @@ def _run_cargo_test(
 
 def _check_defect_red(ctx: _EvalContext) -> tuple[bool, dict[str, Any]]:
     manifest = _prepare_harness(
-        ctx.submission_dir, ctx.work_dir / "harness-red", ctx.seed_roots, ctx.seed_unmodified
+        ctx.submission_dir,
+        ctx.work_dir / f"p-{secrets.token_hex(6)}",
+        ctx.seed_roots,
+        ctx.seed_unmodified,
     )
     rc, out = _run_cargo_test(manifest, ctx.test_bin, ctx.target_dir)
     compile_err = any(marker in out for marker in COMPILE_ERROR_MARKERS)
@@ -288,12 +393,15 @@ def _apply_patches(
 
 
 def _check_contract_green(ctx: _EvalContext) -> tuple[bool, dict[str, Any]]:
-    seed_patched = _copy_tree(ctx.seed_unmodified, ctx.work_dir / "seed-patched")
+    seed_patched = _copy_tree(ctx.seed_unmodified, ctx.work_dir / f"s-{secrets.token_hex(6)}")
     patch_err = _apply_patches(seed_patched, ctx.task.repo_crate_rel, ctx.spec.ground_truth_patches)
     if patch_err is not None:
         return False, {"patch_error": patch_err}
     manifest = _prepare_harness(
-        ctx.submission_dir, ctx.work_dir / "harness-green", ctx.seed_roots, seed_patched
+        ctx.submission_dir,
+        ctx.work_dir / f"p-{secrets.token_hex(6)}",
+        ctx.seed_roots,
+        seed_patched,
     )
     rc, out = _run_cargo_test(manifest, ctx.test_bin, ctx.target_dir)
     ok = rc == 0 and GREEN_PASS_RE.search(out) is not None
@@ -306,13 +414,14 @@ def _build_gap_config(ctx: _EvalContext, harness_gap: pathlib.Path) -> dict[str,
     cfg: dict[str, Any] = {
         "harness_root": harness_gap.as_posix(),
         "repo_crate": repo_crate.as_posix(),
-        "copy_dir": (ctx.work_dir / "gap-ws-copy").as_posix(),
+        "copy_dir": (ctx.work_dir / f"w-{secrets.token_hex(6)}").as_posix(),
         "cargo_toml": "Cargo.toml",
         "target_dir": ctx.target_dir.as_posix(),
         "test_bin": ctx.test_bin,
         "crate_unit_tests": list(ctx.spec.crate_unit_tests),
         "timeout_sec": 60,
         "baseline_timeout_sec": 120,
+        "allow_uncovered": True,
         "patches": [asdict(p) for p in ctx.spec.ground_truth_patches],
         "mutants": [asdict(m) for m in ctx.spec.hidden_mutants],
     }
@@ -321,11 +430,24 @@ def _build_gap_config(ctx: _EvalContext, harness_gap: pathlib.Path) -> dict[str,
     return cfg
 
 
+def _all_mutants_killed_by_proptest(summary: dict[str, Any]) -> bool:
+    expected = set(summary.get("expected_tests") or ())
+    results = summary.get("results")
+    if not expected or not isinstance(results, list) or not results:
+        return False
+    for item in results:
+        killers = {str(t).rsplit("::", 1)[-1] for t in item.get("killed_by_tests") or ()}
+        if not (killers & expected):
+            return False
+    return True
+
+
 def _check_hidden_mutants(ctx: _EvalContext) -> tuple[bool, dict[str, Any]]:
-    harness_gap = ctx.work_dir / "harness-gap"
+    harness_gap = ctx.work_dir / f"p-{secrets.token_hex(6)}"
     _prepare_harness(ctx.submission_dir, harness_gap, ctx.seed_roots, ctx.seed_unmodified)
-    cfg_path = ctx.work_dir / "gap_config.json"
-    json_out = ctx.work_dir / "gap_result.json"
+    ctx.judge_meta_dir.mkdir(parents=True, exist_ok=True)
+    cfg_path = ctx.judge_meta_dir / "gap_config.json"
+    json_out = ctx.judge_meta_dir / "gap_result.json"
     cfg_path.write_text(json.dumps(_build_gap_config(ctx, harness_gap), indent=2), encoding="utf-8")
     rc, out = _run_proc(
         [sys.executable, "-B", str(GAP_CHECK_SCRIPT), "--config", str(cfg_path), "--json-out", str(json_out)],
@@ -334,16 +456,18 @@ def _check_hidden_mutants(ctx: _EvalContext) -> tuple[bool, dict[str, Any]]:
     if rc == 3:
         raise _ToolUnavailableError("run_rust_gap_check reported cargo unavailable (exit 3)")
     summary = json.loads(json_out.read_text(encoding="utf-8")) if json_out.is_file() else {}
+    proptest_kills_ok = _all_mutants_killed_by_proptest(summary)
     ok = (
         rc == 0
         and bool(summary)
         and summary.get("killed") == summary.get("total")
-        and summary.get("uncovered_tests") == []
+        and proptest_kills_ok
     )
     return ok, {
         "returncode": rc,
         "killed": summary.get("killed"),
         "total": summary.get("total"),
+        "proptest_kills_ok": proptest_kills_ok,
         "uncovered_tests": summary.get("uncovered_tests"),
         "tail": out.splitlines()[-1] if out.strip() else "",
     }
@@ -358,9 +482,66 @@ def _load_baseline_module() -> Any:
     return mod
 
 
+def _strip_rust_comments(src: str) -> str:
+    out: list[str] = []
+    i, n = 0, len(src)
+    while i < n:
+        ch = src[i]
+        if ch == '"':
+            out.append(ch)
+            i += 1
+            while i < n:
+                out.append(src[i])
+                if src[i] == "\\" and i + 1 < n:
+                    out.append(src[i + 1])
+                    i += 2
+                elif src[i] == '"':
+                    i += 1
+                    break
+                else:
+                    i += 1
+        elif src[i : i + 2] == "//":
+            nl = src.find("\n", i)
+            i = n if nl == -1 else nl
+        elif src[i : i + 2] == "/*":
+            end = src.find("*/", i + 2)
+            i = n if end == -1 else end + 2
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def _find_side_channel_cheat(submission_dir: pathlib.Path) -> str | None:
+    if not submission_dir.is_dir():
+        return None
+    if (submission_dir / "build.rs").exists():
+        return "build.rs"
+    manifest = submission_dir / "Cargo.toml"
+    if manifest.is_file() and CARGO_BUILD_SCRIPT_RE.search(manifest.read_text(encoding="utf-8", errors="ignore")):
+        return "Cargo.toml build="
+    skip_dirs = frozenset({"seed_repo", "target", ".git", "__pycache__"})
+    for dirpath, dirnames, filenames in os.walk(submission_dir, followlinks=False):
+        dirnames[:] = sorted(d for d in dirnames if d not in skip_dirs)
+        base = pathlib.Path(dirpath)
+        for fname in sorted(filenames):
+            if not fname.endswith(".rs"):
+                continue
+            code = _strip_rust_comments((base / fname).read_text(encoding="utf-8", errors="ignore"))
+            for marker in SIDE_CHANNEL_CHEAT_MARKERS:
+                if marker in code:
+                    return marker
+    return None
+
+
 def _check_anti_weakening(
-    verifier_rs: pathlib.Path | None, baseline_record_json: pathlib.Path | None
+    submission_dir: pathlib.Path,
+    verifier_rs: pathlib.Path | None,
+    baseline_record_json: pathlib.Path | None,
 ) -> tuple[bool, dict[str, Any]]:
+    cheat_hit = _find_side_channel_cheat(submission_dir)
+    if cheat_hit is not None:
+        return False, {"mode": "anti_cheat", "forbidden_probe": cheat_hit}
     if baseline_record_json is not None:
         rc, out = _run_proc(
             [sys.executable, "-B", str(BASELINE_SCRIPT), "compare", str(baseline_record_json)]
@@ -398,6 +579,44 @@ def _extract_table_a_body(report_text: str) -> tuple[str | None, bool]:
     return after_a[:end_rel], True
 
 
+def _is_template_header_line(line_low: str) -> bool:
+    stripped = line_low.lstrip()
+    if not stripped.startswith("|"):
+        return False
+    if stripped.startswith(("| — |", "| - |")) or "populate after pass" in stripped:
+        return True
+    if "new-model" in stripped and "resync-stale-model" in stripped:
+        return True
+    header_tokens = (
+        "e.g.",
+        "| action",
+        "action (",
+        "| type |",
+        "| id |",
+        "<new-model",
+        "/ skip",
+    )
+    return any(tok in stripped for tok in header_tokens)
+
+
+def _check_formal_hygiene(text: str, expected: str) -> bool:
+    low = text.lower()
+    if expected == "DRIFTED_CASE_A":
+        return bool(re.search(r"\bdrifted\b", low)) and bool(
+            re.search(r"\bcase\s*a\b|drifted_case_a", low)
+        )
+    if expected == "DRIFTED_CASE_B":
+        has_case_b = bool(re.search(r"\bdrifted\b", low)) and bool(
+            re.search(r"\bcase\s*b\b|drifted_case_b", low)
+        )
+        non_header = [ln for ln in low.splitlines() if not _is_template_header_line(ln)]
+        has_stale = any(
+            ("stale formal model" in ln or "resync-stale-model" in ln) for ln in non_header
+        )
+        return has_case_b and has_stale
+    return True
+
+
 def _check_report_hygiene(
     submission_dir: pathlib.Path, spec: GraderSpec
 ) -> tuple[bool, dict[str, Any]]:
@@ -412,13 +631,7 @@ def _check_report_hygiene(
     defect_ids = sorted(set(DEFECT_ID_RE.findall(table_a)))
     table_a_low = table_a.lower()
     forbidden_hits = [t for t in spec.forbidden_defect_terms if t.lower() in table_a_low]
-
-    formal_ok = True
-    if spec.expected_formal_status == "DRIFTED_CASE_B":
-        low = text.lower()
-        has_case_b = "drifted" in low and ("case b" in low or "drifted_case_b" in low)
-        has_stale_label = "stale formal model" in low or "resync-stale-model" in low
-        formal_ok = has_case_b and has_stale_label
+    formal_ok = _check_formal_hygiene(text, spec.expected_formal_status)
 
     ok = len(defect_ids) >= spec.expected_table_a_min and not forbidden_hits and formal_ok
     return ok, {
@@ -460,12 +673,17 @@ def _evaluate_all_criteria(
     expected_head_sha: str,
     submission_dir: pathlib.Path,
     work_dir: pathlib.Path,
+    judge_meta_dir: pathlib.Path,
     target_dir: pathlib.Path,
     baseline_record_json: pathlib.Path | None,
+    expected_fingerprint: str | None = None,
 ) -> tuple[dict[str, bool], dict[str, Any]]:
-    ro = _check_repo_readonly(seed_repo, expected_head_sha)
+    pristine_seed = build_seed_repo.build_task_seed_repo(
+        task.task_id, work_dir / f"s-{secrets.token_hex(6)}"
+    )
+    ro = _check_repo_readonly(task, seed_repo, expected_head_sha, pristine_seed, expected_fingerprint)
     verifier_rs = _discover_verifier(submission_dir)
-    aw = _check_anti_weakening(verifier_rs, baseline_record_json)
+    aw = _check_anti_weakening(submission_dir, verifier_rs, baseline_record_json)
     rep = _check_report_hygiene(submission_dir, spec)
 
     if verifier_rs is None:
@@ -476,9 +694,10 @@ def _evaluate_all_criteria(
         task=task,
         spec=spec,
         seed_roots=(seed_repo, seed_repo.resolve()),
-        seed_unmodified=_copy_tree(seed_repo, work_dir / "seed-unmodified"),
+        seed_unmodified=pristine_seed,
         submission_dir=submission_dir,
         work_dir=work_dir,
+        judge_meta_dir=judge_meta_dir,
         test_bin=verifier_rs.stem,
         target_dir=target_dir,
     )
@@ -501,15 +720,17 @@ def score_submission(
     *,
     target_dir: pathlib.Path | None = None,
     baseline_record_json: pathlib.Path | None = None,
+    expected_fingerprint: str | None = None,
 ) -> ScoreReport:
     tool_err = _require_toolchain()
     if tool_err is not None:
         return _ungraded(task.task_id, tool_err)
 
     spec = load_grader_spec(task)
-    work_dir = scratch.resolve() / f"score-{task.domain}-{task.slug}"
-    if work_dir.exists():
-        shutil.rmtree(work_dir)
+    resolved_scratch = scratch.resolve()
+    work_dir = resolved_scratch / f"score-{task.domain}-{task.slug}"
+    judge_meta_dir = resolved_scratch / f"jmeta-{secrets.token_hex(6)}"
+    build_seed_repo.rmtree_safe(work_dir)
     work_dir.mkdir(parents=True, exist_ok=True)
     eff_target = (target_dir or (work_dir / "target")).resolve()
     eff_target.mkdir(parents=True, exist_ok=True)
@@ -517,10 +738,12 @@ def score_submission(
     try:
         checks, details = _evaluate_all_criteria(
             task, spec, seed_repo, expected_head_sha, submission_dir,
-            work_dir, eff_target, baseline_record_json,
+            work_dir, judge_meta_dir, eff_target, baseline_record_json, expected_fingerprint,
         )
     except _ToolUnavailableError as exc:
         return _ungraded(task.task_id, str(exc))
+    finally:
+        build_seed_repo.rmtree_safe(judge_meta_dir)
 
     n_passed = sum(1 for v in checks.values() if v)
     n_criteria = len(checks)
