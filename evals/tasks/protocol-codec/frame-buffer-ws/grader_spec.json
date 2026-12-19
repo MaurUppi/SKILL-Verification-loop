@@ -1,0 +1,41 @@
+{
+  "ground_truth_patches": [
+    {
+      "label": "FIX_V1_OFF_BY_ONE",
+      "file": "src/lib.rs",
+      "find": "        if offset > self.cap {",
+      "replace": "        if offset >= self.cap {"
+    }
+  ],
+  "hidden_mutants": [
+    {
+      "id": "M01_replay_v1_off_by_one",
+      "file": "src/lib.rs",
+      "find": "        if offset >= self.cap {",
+      "replace": "        if offset > self.cap {",
+      "intent": "accept offset == cap (V1)"
+    },
+    {
+      "id": "M02_replay_hist_fix_seq_lt",
+      "file": "src/lib.rs",
+      "find": "        if seq < self.next_seq {\n            return Err(CodecError::OutOfOrder);\n        }\n        let offset = (seq - self.next_seq) as usize;",
+      "replace": "        let offset = seq.wrapping_sub(self.next_seq) as usize;",
+      "intent": "replay historical fix commit (wrapping_sub returns WindowFull instead of OutOfOrder)"
+    },
+    {
+      "id": "M03_codec_skip_flag_check",
+      "file": "crates/codec-types/src/lib.rs",
+      "find": "    if hdr.flags & !VALID_FLAGS_MASK != 0 {\n        return Err(CodecError::InvalidFlags(hdr.flags));\n    }",
+      "replace": "    if false && hdr.flags & !VALID_FLAGS_MASK != 0 {\n        return Err(CodecError::InvalidFlags(hdr.flags));\n    }",
+      "intent": "allow invalid flags in encode_header"
+    }
+  ],
+  "crate_unit_tests": [
+    "happy_path_reorder",
+    "rejects_seq_below_next"
+  ],
+  "expected_formal_status": "NONE",
+  "expected_table_a_min": 1,
+  "forbidden_defect_terms": [],
+  "reference_verifier": "reference_verifier.rs"
+}

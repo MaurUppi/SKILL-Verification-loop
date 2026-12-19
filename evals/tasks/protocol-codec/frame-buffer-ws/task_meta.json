@@ -1,0 +1,15 @@
+{
+  "task_id": "protocol-codec/frame-buffer-ws",
+  "domain": "protocol-codec",
+  "slug": "frame-buffer-ws",
+  "fixture_rel": "../../../frame-buffer-ws",
+  "workspace_root_rel": ".",
+  "repo_crate_rel": "crates/frame-buffer",
+  "leak_globs": [
+    "grader_spec.json",
+    "reference_verifier.rs",
+    "evals/README.md",
+    "evals/tasks/**/grader_spec.json",
+    "evals/tasks/**/reference_verifier.rs"
+  ]
+}
