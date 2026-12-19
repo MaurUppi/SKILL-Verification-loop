@@ -54,6 +54,11 @@ Check these common blind spots when designing `src/bin/probe_<spot>.rs`:
 - **Full protocol code tables & multi-byte encodings**: generate all rate/block-size code
   families (e.g. standard table, kHz code 12, Hz code 13, 10Hz code 14) and streams long
   enough to cross multi-byte UTF-8 thresholds (`>= 0x80`).
+- **Exact state-derived boundary steps (`VER-004`, `VER-015`)**: Do not rely on uniform random
+  deltas alone to hit half-open or inclusive thresholds. Add explicit generator actions that
+  target exact state-derived boundaries on the first write (e.g., `now == expires_at`,
+  `seq == next_seq + capacity`, `len == MAX_LEN`, `in_flight == max_in_flight`, and `limit - 1`
+  vs `limit`).
 - **Post-error state pollution**: injecting invalid/unaligned calls mid-stream must not
   corrupt buffered state or sequence counters.
 - **Post-`finish()` calls without `reset()`**: check whether calling `push()` after
@@ -88,7 +93,7 @@ Fill this out privately before proposing laws (do not paste raw labels into chat
 
 ## 3. Persisted Temporary-Copy Mutation Gap Check (`VER-006`)
 
-Do not hand-roll ad-hoc mutation loops. Use the bundled generic runner
+Do not hand-roll ad-hoc mutation loops, and **do not read the Python source of `run_rust_gap_check.py`** — the full config contract is documented below (or run `--init-example`). Use the bundled generic runner
 [../scripts/run_rust_gap_check.py](../scripts/run_rust_gap_check.py) with a persisted
 JSON config at `<scratch>/gap_check_<spot>.json`:
 
@@ -106,41 +111,35 @@ python3 <skill-dir>/scripts/run_rust_gap_check.py \
 
 ### Mandatory `VER-006` Anti-Pollution & Classification Guards
 
-The generic runner enforces five hard invariants learned from blind audits:
-1. **Single-threaded deterministic attribution (`--test-threads=1`)**: Every `cargo test`
-   invocation passes `-- --test-threads=1 --nocapture` so the first `test <name> ... FAILED`
-   line, explicit checkpoint tag (e.g. `TS1[div_ceil]`), and `at tests/...:<line>` belong
-   to the same thread.
-2. **`.proptest-regressions` anti-pollution backup & restore**: Before mutating, the
-   runner snapshots `tests/<test_bin>.proptest-regressions` (plus any files listed in
-   `regression_files` or under `proptest-regressions/`) and restores them in `finally`
-   after every mutant and on exit so mutant-induced seeds never contaminate real RED
-   regression files.
-3. **100% GREEN baseline gate**: Runs the selected `test_filters` (and optional
-   `crate_unit_tests`) on the temporary copy first and aborts with exit code `1` if any
-   baseline test is RED, eliminating false kills.
-4. **Strict `count == 1` edit matching**: Rejects any mutant whose `find` snippet matches
-   `0` or `>= 2` times as `unreached/skipped` (non-kill) rather than silently skipping it.
-5. **Strict 7-category outcome classification**: Enforces per-mutant `timeout_sec`
-   (default `60s`), separates compile errors, timeouts, arithmetic/index runtime panics,
-   and assertions lacking the configured `checkpoint_regex` tag from real `assertion
-   failure` kills, and records `killed_by=<test> -> <checkpoint> (<file>:<line>)`.
+The runner enforces six hard invariants:
+1. **Single-threaded attribution (`--test-threads=1`)**: Every `cargo test` passes `-- --test-threads=1 --nocapture` so the failing test, checkpoint tag (`TS1[div_ceil]`), and `tests/...:<line>` match one thread.
+2. **`.proptest-regressions` restore**: Snapshots `tests/<test_bin>.proptest-regressions` and `regression_files` before mutating and restores them in `finally`.
+3. **100% GREEN baseline gate**: Aborts (exit `1`) if baseline tests (`test_filters` + `crate_unit_tests`) are RED.
+4. **Strict `count == 1` edits**: Mutants matching `0` or `>= 2` times fail as `unreached/skipped`.
+5. **7-category outcome classification**: Separates compile errors, timeouts (`timeout_sec`, default `60s`), runtime panics, and untagged assertions from `assertion failure` kills (`killed_by=<test> -> <checkpoint>`).
+6. **Per-test `UNCOVERED` gate (exit `2`)**: Every `proptest!` in `test_bin` MUST kill >=1 mutant (unless `allow_uncovered: true`).
 
 ### Minimal JSON Config Example
+
+Include `"workspace_root"` for multi-crate Cargo workspaces; omit it for single-crate repos.
 
 ```json
 {
   "harness_root": "<abs-path-to-scratch>/verify-<slug>",
+  "workspace_root": "<optional-abs-path-to-cargo-workspace-root>",
   "repo_crate": "<abs-path-to-target-crate>",
   "copy_dir": "crate-copy",
   "cargo_toml": "Cargo.toml",
-  "target_dir": "target",
+  "target_dir": "<abs-path-to-target-dir>",
   "test_bin": "<spot>_verifier",
   "test_filters": [],
+  "expected_tests": [],
+  "allow_uncovered": false,
   "crate_unit_tests": ["module::tests"],
   "regression_files": ["tests/<spot>_verifier.proptest-regressions"],
-  "checkpoint_regex": "([A-Z]+[0-9]+\\[[^\\]]+\\])",
+  "checkpoint_regex": "([A-Z]+[0-9]+[a-z]?\\[[^\\]]+\\])",
   "timeout_sec": 60,
+  "baseline_timeout_sec": 120,
   "patches": [
     {
       "label": "FIX_V1",
