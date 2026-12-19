@@ -16,16 +16,12 @@ verifiers** (`proptest`), and **mutation gap checks** to surface confirmed defec
 doc clarifications, and contract proposals — without modifying the target repository by
 default.
 
-**Lazy loading & anti-truncation:** Do not read all supporting files upfront. Read one
-file per `Read` / `read_file` call — never concatenate multiple docs in one shell `cat`
-command (Antigravity truncates shell stdout above ~8–10 KB; Claude Code truncates tool
-results above ~29 KB). Load each file only when its step arrives:
-- Step 1 (Automatic recon & `VER-001` freshness check): [./scripts/check_formal_freshness.py](./scripts/check_formal_freshness.py)
-- Step 2 (Probing) & Step 5 (Mutation config): [./references/rust-patterns.md](./references/rust-patterns.md)
-- Step 2–3 (Implicit-invariant scan -> `Open Design Question` / `Proposal` only): [./references/implicit-invariants.md](./references/implicit-invariants.md)
-- Step 3–4 (Laws & Verifier authoring): [./docs/checklist.md](./docs/checklist.md) (`VER-001`..`VER-016`) and [./docs/glossary.md](./docs/glossary.md)
-- Step 3 / Step 5 (Only when triggered): the matching card under `./docs/instruments/`
-- Step 5 (Mutation execution): [./scripts/run_rust_gap_check.py](./scripts/run_rust_gap_check.py)
+**Lazy loading & anti-truncation:** Do not read all supporting files upfront, and **never read `scripts/*.py` source files** (invoke them via CLI; the `gap_check` JSON schema is in `./references/rust-patterns.md`). Read one file per `Read` / `read_file` call — never concatenate multiple docs in one shell `cat` command (Antigravity truncates shell stdout above ~8–10 KB; Claude Code truncates tool results above ~29 KB). Load each file only when its step arrives:
+- Step 1 (Automatic recon & `VER-001` freshness check): invoke `./scripts/check_formal_freshness.py` (do not read its source)
+- Step 2 & Step 5 (Boundary patterns & mutation config schema): [./references/rust-patterns.md](./references/rust-patterns.md)
+- Step 3–4 (Laws & Verifier authoring): [./docs/checklist.md](./docs/checklist.md) (`VER-001`..`VER-016`)
+- **Only when triggered** (skip if no ambiguity or no surviving mutant): [./references/implicit-invariants.md](./references/implicit-invariants.md), [./docs/glossary.md](./docs/glossary.md), and the single matching card under `./docs/instruments/`
+- Step 5 (Mutation execution): invoke `./scripts/run_rust_gap_check.py` (load `./docs/instruments/mutant-gap-search.md` **only** if a mutant survives)
 - Step 6 (Final report): [./templates/explore-report-template.md](./templates/explore-report-template.md)
 
 ## Core Principles & Anti-Shortcut Guardrails
@@ -36,9 +32,10 @@ results above ~29 KB). Load each file only when its step arrives:
    reports inside `<scratch>` (a writable directory outside the target repository,
    honoring workspace scratch rules, `$VERIFICATION_SCRATCH_DIR`, or a user-specified
    path). Confirm `git -C <repo> status --porcelain` stays empty.
-2. **Prove Every Claim with a Probe**: Never report a finding from static reading alone.
-   Every finding requires a runnable Rust probe (`src/bin/probe_*.rs`) calling the real
-   public API and printing expected vs. observed results.
+2. **Prove Every Claim with Execution**: Never report a finding from static reading alone.
+   Every finding requires an executed Rust check calling the real public API and recording
+   expected vs. observed results (either a focused `src/bin/probe_*.rs` on large/ambiguous
+   APIs, or directly via the `tests/<spot>_verifier.rs` RED run on small, well-documented APIs).
 3. **Authority First — Never Model Hack (`VER-001`)**: Production output is evidence,
    never authority. Always check existing **formal models** (TLA+, Lean 4, Kani) alongside
    README, rustdoc, protocol specs (RFCs), and existing tests before claiming a mismatch.
@@ -105,7 +102,7 @@ Explain uncommon terms (`probe`, `law`, `verifier`, `model`, `shrinking`, `mutan
 
 ### Step 1: Recon & Candidate Selection (Read-Only)
 
-If the user named a target API, start there. Otherwise survey quickly:
+Batch independent read-only lookups in parallel (do not spend separate turns on repeated `ls` or `git status` checks). If the user named a target API, start there. Otherwise survey quickly:
 1. Read `Cargo.toml`, `src/lib.rs`, and top-level docs (`README.md`).
 2. Rank hot files by fix history:
    `git -C <repo> log --max-count=50 -i --grep=fix --name-only --format=`
@@ -136,19 +133,11 @@ edition = "2024" # match target crate edition
 proptest = "1"
 ```
 
-Always run Cargo with `CARGO_TARGET_DIR=<scratch>/target --manifest-path <scratch>/Cargo.toml`.
+Always run Cargo with `CARGO_TARGET_DIR=<scratch>/target --manifest-path <scratch>/Cargo.toml` (or a caller-provided pre-warmed `CARGO_TARGET_DIR`).
 
-Before running probes, list concrete behaviors to check (statements, no questions). Use
-the Rust checklist in [./references/rust-patterns.md](./references/rust-patterns.md), and
-scan for unstated assumptions with
-[./references/implicit-invariants.md](./references/implicit-invariants.md) (recording any
-unbacked candidate strictly as an `Open Design Question` or `Proposal`, never as an
-adopted law without authority per `VER-001`).
-
-Write and run `src/bin/probe_<spot>.rs`. Report findings by **class of bugs** ordered by
-user impact, tagged as `Possible bug`, `Inconsistency`, `Untested behavior`, or
-`Design question`. Include: class, minimal runnable snippet (expected vs. observed),
-quoted authority (`file:line`), user impact, why existing tests missed it, and hit count.
+**Probe vs. Direct Verifier Fast Path:**
+- For **large, ambiguous, or opaque APIs** (or interactive exploration before approving laws), write and run `src/bin/probe_<spot>.rs` using the checklist in [./references/rust-patterns.md](./references/rust-patterns.md) (and [./references/implicit-invariants.md](./references/implicit-invariants.md) if unstated assumptions appear), reporting findings by class (`Possible bug`, `Inconsistency`, `Untested behavior`, `Design question`) with minimal snippet, quoted authority, impact, and hit count.
+- For **small, self-contained APIs with explicit contracts** (or headless runs against a named spot), skip the throwaway `src/bin/probe_<spot>.rs` binary and proceed directly to Step 4 (`tests/<spot>_verifier.rs`): the `proptest!` run against unchanged production serves as the executable probe and produces minimal shrunk RED witnesses without an extra compile-run cycle.
 
 ### Step 3: Propose Potential Verifier & Laws
 
@@ -179,7 +168,10 @@ Write `<scratch>/tests/<spot>_verifier.rs` following `VER-001`..`VER-016`:
    thresholds, `None`/`Some`, multi-byte boundaries, constructed histories for required
    states) — no hardcoded unit tests (`VER-016`).
 4. `proptest!` checks comparing every promised observation at every checkpoint (`VER-005`),
-   using explicit format arguments in `prop_assert_eq!`.
+   using explicit format arguments in `prop_assert_eq!`. Keep the verifier focused and
+   proportional: group related stateful laws into 1–2 cohesive `proptest!` functions with
+   state-derived boundary actions and `ProptestConfig::with_cases(64..=256)` for pure
+   in-memory APIs (raising cases only when needed for wide search spaces).
 
 Run on the **unchanged** target crate first:
 - Fix harness/model bugs before attributing a failure to production.
@@ -192,10 +184,13 @@ Without modifying the target repository:
 1. Persist a JSON mutation config at `<scratch>/gap_check_<spot>.json` (see
    [./references/rust-patterns.md](./references/rust-patterns.md) Section 3) listing
    any minimal fix `patches` for confirmed defects or approved proposals, `crate_unit_tests`,
-   and single-decision semantic `mutants`.
+   and focused single-decision semantic `mutants` (1 per adopted law and per relevant
+   historical `fix` commit — typically 4–8 high-signal mutants on small crates, ensuring
+   every `proptest!` kills >=1 mutant).
 2. Execute the bundled strict `VER-006` runner
-   [./scripts/run_rust_gap_check.py](./scripts/run_rust_gap_check.py) following
-   [./docs/instruments/mutant-gap-search.md](./docs/instruments/mutant-gap-search.md):
+   [./scripts/run_rust_gap_check.py](./scripts/run_rust_gap_check.py) (load
+   [./docs/instruments/mutant-gap-search.md](./docs/instruments/mutant-gap-search.md)
+   **only** if a mutant survives):
    - Copies the target crate to `<scratch>/<crate>-copy` (excluding `target`, `.git`),
      applies patches with strict `count == 1`, and confirms 100% GREEN baseline
      (verifier + crate unit tests) before running any mutant.
@@ -207,9 +202,11 @@ Without modifying the target repository:
 
 ### Step 6: Write Default Exploration Report & Recommend Independent Review
 
-By default, always write a complete exploration report to
+By default, always write a complete, concise, evidence-dense exploration report to
 `<scratch>/explore-report-<slug>.md` (or the user-specified report path) following
-[./templates/explore-report-template.md](./templates/explore-report-template.md), including:
+[./templates/explore-report-template.md](./templates/explore-report-template.md) — keep
+each table row and checklist entry to one crisp factual line without repeating prose
+across sections — including:
 - Authority & original-implementation cross-check summary (per project `AGENTS.md` when present)
 - Stable immutable Explore IDs anchored across the loop: Laws (`L1..` / module-prefixed),
   **Table A — Defects & Doc Clarifications** (`V1..`, breaking an accepted authority, with
