@@ -20,7 +20,7 @@ default.
 - Step 1 (Automatic recon & `VER-001` freshness check): invoke `./scripts/check_formal_freshness.py` (do not read its source)
 - Step 2 & Step 5 (Boundary patterns & mutation config schema): [./references/rust-patterns.md](./references/rust-patterns.md)
 - Step 3–4 (Laws & Verifier authoring): [./docs/checklist.md](./docs/checklist.md) (`VER-001`..`VER-016`)
-- **Only when triggered** (skip if no ambiguity or no surviving mutant): [./references/implicit-invariants.md](./references/implicit-invariants.md), [./docs/glossary.md](./docs/glossary.md), and the single matching card under `./docs/instruments/`
+- **Only when triggered** (skip unless triggered by contract ambiguity, `VER-009` concept splits, `>5` laws / complex stateful models, or a surviving mutant): [./references/implicit-invariants.md](./references/implicit-invariants.md), [./docs/glossary.md](./docs/glossary.md), and the single matching card under `./docs/instruments/`
 - Step 5 (Mutation execution): invoke `./scripts/run_rust_gap_check.py` (load `./docs/instruments/mutant-gap-search.md` **only** if a mutant survives)
 - Step 6 (Final report): [./templates/explore-report-template.md](./templates/explore-report-template.md)
 
@@ -136,8 +136,8 @@ proptest = "1"
 Always run Cargo with `CARGO_TARGET_DIR=<scratch>/target --manifest-path <scratch>/Cargo.toml` (or a caller-provided pre-warmed `CARGO_TARGET_DIR`).
 
 **Probe vs. Direct Verifier Fast Path:**
-- For **large, ambiguous, or opaque APIs** (or interactive exploration before approving laws), write and run `src/bin/probe_<spot>.rs` using the checklist in [./references/rust-patterns.md](./references/rust-patterns.md) (and [./references/implicit-invariants.md](./references/implicit-invariants.md) if unstated assumptions appear), reporting findings by class (`Possible bug`, `Inconsistency`, `Untested behavior`, `Design question`) with minimal snippet, quoted authority, impact, and hit count.
-- For **small, self-contained APIs with explicit contracts** (or headless runs against a named spot), skip the throwaway `src/bin/probe_<spot>.rs` binary and proceed directly to Step 4 (`tests/<spot>_verifier.rs`): the `proptest!` run against unchanged production serves as the executable probe and produces minimal shrunk RED witnesses without an extra compile-run cycle.
+- For **large, ambiguous, or opaque APIs**, write and run `src/bin/probe_<spot>.rs` using the checklist in [./references/rust-patterns.md](./references/rust-patterns.md) (and [./references/implicit-invariants.md](./references/implicit-invariants.md) if unstated assumptions appear), reporting findings by class (`Possible bug`, `Inconsistency`, `Untested behavior`, `Design question`) with minimal snippet, quoted authority, impact, and hit count.
+- For **small, self-contained APIs with explicit contracts** (or headless runs against a named spot), skip the throwaway `src/bin/probe_<spot>.rs` binary and proceed to **Step 3** (honoring its Law Worksheet, `design-grammar.md`/instrument triggers, and `Limits`; stop for developer law approval in interactive runs, or adopt laws directly from explicit primary authorities in headless runs), then run Step 4 (`tests/<spot>_verifier.rs`) against unchanged production as the executable probe yielding minimal shrunk RED witnesses (record `Probes: N/A (Direct Verifier Fast Path)` in Step 6).
 
 ### Step 3: Propose Potential Verifier & Laws
 

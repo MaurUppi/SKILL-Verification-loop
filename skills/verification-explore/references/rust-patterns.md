@@ -93,7 +93,7 @@ Fill this out privately before proposing laws (do not paste raw labels into chat
 
 ## 3. Persisted Temporary-Copy Mutation Gap Check (`VER-006`)
 
-Do not hand-roll ad-hoc mutation loops, and **do not read the Python source of `run_rust_gap_check.py`** — the full config contract is documented below (or run `--init-example`). Use the bundled generic runner
+Do not hand-roll ad-hoc mutation loops, and **do not read the Python source of `run_rust_gap_check.py`** — the core config contract is documented below (`verifier_file_regex` and `skip_copy` use safe defaults; run `--init-example` only if needed). Use the bundled generic runner
 [../scripts/run_rust_gap_check.py](../scripts/run_rust_gap_check.py) with a persisted
 JSON config at `<scratch>/gap_check_<spot>.json`:
 
@@ -112,7 +112,7 @@ python3 <skill-dir>/scripts/run_rust_gap_check.py \
 ### Mandatory `VER-006` Anti-Pollution & Classification Guards
 
 The runner enforces six hard invariants:
-1. **Single-threaded attribution (`--test-threads=1`)**: Every `cargo test` passes `-- --test-threads=1 --nocapture` so the failing test, checkpoint tag (`TS1[div_ceil]`), and `tests/...:<line>` match one thread.
+1. **Single-threaded attribution (`--test-threads=1`)**: Baseline/unit runs pass `-- --test-threads=1` and mutant runs pass `-- --test-threads=1 --nocapture`, so the failing test, checkpoint tag (`TS1[div_ceil]`), and `tests/...:<line>` match one thread.
 2. **`.proptest-regressions` restore**: Snapshots `tests/<test_bin>.proptest-regressions` and `regression_files` before mutating and restores them in `finally`.
 3. **100% GREEN baseline gate**: Aborts (exit `1`) if baseline tests (`test_filters` + `crate_unit_tests`) are RED.
 4. **Strict `count == 1` edits**: Mutants matching `0` or `>= 2` times fail as `unreached/skipped`.
