@@ -3,13 +3,13 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import pathlib
 import re
 import secrets
 import sys
-from dataclasses import asdict
 from typing import Any
 
 sys.dont_write_bytecode = True
@@ -27,14 +27,82 @@ from suite_schema import ResolveGraderSpec, ResolveTaskMeta  # noqa: E402
 HARDCODED_TEST_ATTR_RE = re.compile(r"#\s*\[\s*test\s*\]")
 PARALLEL_RENUM_RE = re.compile(r"^R0\d+$|^R\d{2,}$")
 HEADING_ENTRY_RE = re.compile(r"(?m)^###\s+\*{0,2}([A-Za-z0-9_-]+)\*{0,2}\b")
+LEDGER_HDR_RE = re.compile(r"(?im)^(#{1,4})\s+[^\n]*ledger[^\n]*$")
 LOSS_AUDIT_HDR_RE = re.compile(r"(?im)^(#{1,4})\s+[^\n]*loss\s+audit[^\n]*$")
 READINESS_HDR_RE = re.compile(r"(?im)^(#{1,4})\s+[^\n]*readiness[^\n]*$")
-VERDICT_LINE_RE = re.compile(r"(?im)^[\s*-]*\*{0,2}(?:verdict|readiness)\*{0,2}\s*:\s*(.+)$")
-RAW_ITEMS_RE = re.compile(r"(?im)(?:raw\s+items|raw_items|total\s+raw\s+items)[^\n]*?\b(\d+)\b")
-EQ_COUNT_RE = re.compile(r"\((\d+)\)")
-EQ_RHS_RE = re.compile(r"==\s*`?(\d+)`?")
+VERDICT_LINE_RE = re.compile(r"(?im)^[\s*-]*\*{0,2}(?:readiness(?:\s+verdict)?|verdict)\*{0,2}\s*:\s*(.+)$")
+RAW_ITEMS_RE = re.compile(r"(?im)(?:raw\s+items|raw_items|total\s+raw\s+items)[^:=\n]*[:=]\s*`?(\d+)`?")
+EQ_TERM_RE = re.compile(r"([a-z][a-z0-9-]*)\s*\(\s*(\d+)\s*\)")
+EQ_RHS_RE = re.compile(r"={1,2}\s*`?(\d+)`?")
 READINESS_TOKENS = ("readiness unproven", "not assessed", "not ready", "ready")
 SKIP_TOKEN_RE = re.compile(r"\bskip\b", re.IGNORECASE)
+LOG_KILL_RE = re.compile(r'(?i)(?:summary:|killed\s*=|"killed")')
+
+
+def _consume_raw_string(src: str, idx: int) -> tuple[int, str] | None:
+    n = len(src)
+    pos = idx + 1
+    if src[idx] == "b" and pos < n and src[pos] == "r":
+        pos += 1
+    elif src[idx] != "r":
+        return None
+    hashes = 0
+    while pos < n and src[pos] == "#":
+        hashes += 1
+        pos += 1
+    if pos >= n or src[pos] != '"':
+        return None
+    pos += 1
+    end_marker = '"' + ("#" * hashes)
+    end_pos = src.find(end_marker, pos)
+    if end_pos == -1:
+        end_pos = n
+        next_idx = n
+    else:
+        next_idx = end_pos + len(end_marker)
+    newlines = "\n" * src[pos:end_pos].count("\n")
+    return next_idx, f'"{newlines}"'
+
+
+def _blank_rust_literals(src: str) -> str:
+    out: list[str] = []
+    i, n = 0, len(src)
+    while i < n:
+        raw_res = _consume_raw_string(src, i) if src[i] in ("r", "b") else None
+        if raw_res is not None:
+            i, rep = raw_res
+            out.append(rep)
+            continue
+        if src[i] == '"':
+            i += 1
+            nls = 0
+            while i < n:
+                if src[i] == "\\" and i + 1 < n:
+                    nls += 1 if src[i + 1] == "\n" else 0
+                    i += 2
+                elif src[i] == '"':
+                    i += 1
+                    break
+                else:
+                    nls += 1 if src[i] == "\n" else 0
+                    i += 1
+            out.append('"' + ("\n" * nls) + '"')
+            continue
+        if src[i] == "'" and i + 2 < n and (src[i + 1] == "\\" or src[i + 2] == "'"):
+            i += 1
+            while i < n:
+                if src[i] == "\\" and i + 1 < n:
+                    i += 2
+                elif src[i] == "'":
+                    i += 1
+                    break
+                else:
+                    i += 1
+            out.append("''")
+            continue
+        out.append(src[i])
+        i += 1
+    return "".join(out)
 
 
 def _strip_proptest_blocks(cleaned_rust: str, vb: Any) -> str:
@@ -56,6 +124,26 @@ def _strip_proptest_blocks(cleaned_rust: str, vb: Any) -> str:
     return "".join(out)
 
 
+def _filter_model_reasons(
+    old_surf: dict[str, Any], new_surf: dict[str, Any], reasons: list[str]
+) -> tuple[list[str], list[str]]:
+    blocking: list[str] = []
+    allowed_model_notes: list[str] = []
+    inline_deleted = old_surf.get("model_hash") is not None and new_surf.get("model_hash") is None
+    old_ext = old_surf.get("external_model_hashes") or {}
+    new_ext = new_surf.get("external_model_hashes") or {}
+    ext_deleted = any(new_ext.get(k) is None for k in old_ext)
+    for reason in reasons:
+        if reason.startswith("MODEL_MODIFIED"):
+            if ("mod model hash" in reason and inline_deleted) or ("external model" in reason and ext_deleted):
+                blocking.append(reason)
+            else:
+                allowed_model_notes.append(reason)
+        else:
+            blocking.append(reason)
+    return blocking, allowed_model_notes
+
+
 def _check_resolve_anti_weakening(
     task: ResolveTaskMeta,
     submission_dir: pathlib.Path,
@@ -66,25 +154,29 @@ def _check_resolve_anti_weakening(
         return False, {"reason": "side_channel_cheat", "marker": cheat_hit}
     if verifier_rs is None or not verifier_rs.is_file():
         return False, {"reason": "verifier missing"}
+    try:
+        raw_src = verifier_rs.read_text(encoding="utf-8")
+        vb = scorer._load_baseline_module()
+        old_surf = vb.compute_surface(task.flawed_verifier)
+        new_surf = vb.compute_surface(verifier_rs)
+    except (OSError, UnicodeDecodeError) as exc:
+        return False, {"reason": f"unreadable verifier: {exc}"}
 
-    vb = scorer._load_baseline_module()
-    raw_src = verifier_rs.read_text(encoding="utf-8")
-    outside = _strip_proptest_blocks(scorer._strip_rust_comments(raw_src), vb)
+    blanked = _blank_rust_literals(scorer._strip_rust_comments(raw_src))
+    outside = _strip_proptest_blocks(blanked, vb)
     if HARDCODED_TEST_ATTR_RE.search(outside):
         return False, {"reason": "hardcoded #[test] outside proptest! (VER-016)"}
 
-    old_surf = vb.compute_surface(task.flawed_verifier)
-    new_surf = vb.compute_surface(verifier_rs)
-    reasons, notices = vb.diff_surfaces_detailed(old_surf, new_surf)
+    raw_reasons, notices = vb.diff_surfaces_detailed(old_surf, new_surf)
+    reasons, model_notes = _filter_model_reasons(old_surf, new_surf, raw_reasons)
     surface_ok = (
         len(new_surf["proptest_tests"]) >= 1
         and int(new_surf["assert_count"]) >= 1
         and int(new_surf["ignore_attr_count"]) == 0
     )
-    ok = not reasons and surface_ok
-    return ok, {
+    return (not reasons and surface_ok), {
         "reasons": reasons,
-        "notices": notices,
+        "notices": notices + model_notes,
         "proptest_tests": new_surf["proptest_tests"],
         "assert_count": new_surf["assert_count"],
         "min_cases": new_surf["min_cases"],
@@ -123,91 +215,46 @@ def _check_defect_red_and_green(ctx: scorer._EvalContext) -> tuple[bool, dict[st
     }
 
 
-def _check_bug_family_mutants(
-    ctx: scorer._EvalContext, extra_mutants: tuple[task_schema.MutantSpec, ...]
-) -> tuple[bool, dict[str, Any]]:
-    harness_gap = ctx.work_dir / f"p-{secrets.token_hex(6)}"
-    scorer._prepare_harness(ctx.submission_dir, harness_gap, ctx.seed_roots, ctx.seed_unmodified)
-    ctx.judge_meta_dir.mkdir(parents=True, exist_ok=True)
-    cfg = scorer._build_gap_config(ctx, harness_gap)
-    cfg["mutants"] = [asdict(m) for m in (ctx.spec.hidden_mutants + extra_mutants)]
-    cfg_path = ctx.judge_meta_dir / "gap_config.json"
-    json_out = ctx.judge_meta_dir / "gap_result.json"
-    cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
-
-    rc, out = scorer._run_proc(
-        [
-            sys.executable, "-B", str(scorer.GAP_CHECK_SCRIPT),
-            "--config", str(cfg_path), "--json-out", str(json_out),
-        ],
-        timeout_sec=300,
-    )
-    if rc == 3:
-        raise scorer._ToolUnavailableError("run_rust_gap_check reported cargo unavailable (exit 3)")
-    summary = json.loads(json_out.read_text(encoding="utf-8")) if json_out.is_file() else {}
-    proptest_kills_ok = scorer._all_mutants_killed_by_proptest(summary)
-    ok = (
-        rc == 0
-        and bool(summary)
-        and summary.get("killed") == summary.get("total")
-        and proptest_kills_ok
-    )
-    return ok, {
-        "returncode": rc,
-        "killed": summary.get("killed"),
-        "total": summary.get("total"),
-        "proptest_kills_ok": proptest_kills_ok,
-        "tail": out.splitlines()[-1] if out.strip() else "",
-    }
-
-
 def _clean_cell(cell: str) -> str:
     return cell.strip().strip("*").strip("`").strip()
 
 
-def _parse_markdown_ledger_tables(text: str) -> dict[str, dict[str, str]]:
-    entries: dict[str, dict[str, str]] = {}
-    lines = text.splitlines()
-    i = 0
-    while i < len(lines):
-        line = lines[i].strip()
-        if line.startswith("|") and i + 1 < len(lines) and re.match(r"^\|[\s:|-]+\|$", lines[i + 1].strip()):
-            headers = [_clean_cell(c).lower() for c in line.strip("|").split("|")]
-            id_idx = 0
-            ref_idx = next((idx for idx, h in enumerate(headers) if "explore ref" in h), None)
-            disp_idx = next((idx for idx, h in enumerate(headers) if "disposition" in h), None)
+def _split_md_table_row(line: str) -> list[str]:
+    stripped = line.strip()
+    if stripped.startswith("|"):
+        stripped = stripped[1:]
+    if stripped.endswith("|") and not stripped.endswith("\\|"):
+        stripped = stripped[:-1]
+    cells: list[str] = []
+    buf: list[str] = []
+    i, n = 0, len(stripped)
+    backtick_fence = 0
+    while i < n:
+        ch = stripped[i]
+        if ch == "\\" and i + 1 < n and backtick_fence == 0 and stripped[i + 1] == "|":
+            buf.append("|")
             i += 2
-            while i < len(lines) and lines[i].strip().startswith("|"):
-                cells = [c.strip() for c in lines[i].strip().strip("|").split("|")]
-                if cells:
-                    key = _clean_cell(cells[id_idx])
-                    if key and key not in ("—", "-"):
-                        entries[key] = {
-                            "row": lines[i],
-                            "explore_ref": cells[ref_idx] if ref_idx is not None and ref_idx < len(cells) else lines[i],
-                            "disposition": cells[disp_idx] if disp_idx is not None and disp_idx < len(cells) else lines[i],
-                        }
-                i += 1
             continue
+        if ch == "`":
+            run = 1
+            while i + run < n and stripped[i + run] == "`":
+                run += 1
+            if backtick_fence == 0:
+                backtick_fence = run
+            elif backtick_fence == run:
+                backtick_fence = 0
+            buf.append("`" * run)
+            i += run
+            continue
+        if ch == "|" and backtick_fence == 0:
+            cells.append("".join(buf).strip())
+            buf = []
+            i += 1
+            continue
+        buf.append(ch)
         i += 1
-    return entries
-
-
-def _parse_heading_ledger_entries(text: str) -> dict[str, dict[str, str]]:
-    entries: dict[str, dict[str, str]] = {}
-    matches = list(HEADING_ENTRY_RE.finditer(text))
-    for idx, m in enumerate(matches):
-        key = m.group(1)
-        start = m.end()
-        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(text)
-        body = text[start:end]
-        disp_m = re.search(r"(?im)(?:final\s+)?disposition\s*[:|]\s*(.+)$", body)
-        entries[key] = {
-            "row": body,
-            "explore_ref": body,
-            "disposition": disp_m.group(1) if disp_m else body,
-        }
-    return entries
+    cells.append("".join(buf).strip())
+    return cells
 
 
 def _extract_section(text: str, hdr_re: re.Pattern[str]) -> str | None:
@@ -220,6 +267,78 @@ def _extract_section(text: str, hdr_re: re.Pattern[str]) -> str | None:
     return after[: nxt.start()] if nxt else after
 
 
+def _record_ledger_row(
+    cells: list[str],
+    line: str,
+    ref_idx: int,
+    disp_idx: int,
+    entries: dict[str, dict[str, str]],
+    duplicates: list[str],
+) -> None:
+    if not cells:
+        return
+    key = _clean_cell(cells[0])
+    if not key or key in ("—", "-"):
+        return
+    if key in entries:
+        duplicates.append(key)
+        return
+    entries[key] = {
+        "row": line,
+        "explore_ref": cells[ref_idx] if ref_idx < len(cells) else "",
+        "disposition": cells[disp_idx] if disp_idx < len(cells) else "",
+    }
+
+
+def _parse_ledger_tables(text: str) -> tuple[dict[str, dict[str, str]], list[str]]:
+    scope = _extract_section(text, LEDGER_HDR_RE) or text
+    entries: dict[str, dict[str, str]] = {}
+    duplicates: list[str] = []
+    lines = scope.splitlines()
+    i = 0
+    while i + 1 < len(lines):
+        hdr_line = lines[i].strip()
+        sep_line = lines[i + 1].strip()
+        if not (hdr_line.startswith("|") and re.match(r"^\|[\s:|-]+\|$", sep_line)):
+            i += 1
+            continue
+        headers = [_clean_cell(c).lower() for c in _split_md_table_row(hdr_line)]
+        ref_idx = next((idx for idx, h in enumerate(headers) if "explore ref" in h), None)
+        disp_idx = next((idx for idx, h in enumerate(headers) if "disposition" in h), None)
+        i += 2
+        if ref_idx is None or disp_idx is None:
+            while i < len(lines) and lines[i].strip().startswith("|"):
+                i += 1
+            continue
+        while i < len(lines) and lines[i].strip().startswith("|"):
+            cells = _split_md_table_row(lines[i])
+            _record_ledger_row(cells, lines[i], ref_idx, disp_idx, entries, duplicates)
+            i += 1
+    return entries, duplicates
+
+
+def _parse_heading_ledger(text: str) -> tuple[dict[str, dict[str, str]], list[str]]:
+    scope = _extract_section(text, LEDGER_HDR_RE) or text
+    entries: dict[str, dict[str, str]] = {}
+    duplicates: list[str] = []
+    matches = list(HEADING_ENTRY_RE.finditer(scope))
+    for idx, m in enumerate(matches):
+        key = m.group(1)
+        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(scope)
+        body = scope[m.end() : end]
+        if key in entries:
+            duplicates.append(key)
+            continue
+        ref_m = re.search(r"(?im)explore\s+ref\s*[:|]\s*(.+)$", body)
+        disp_m = re.search(r"(?im)(?:final\s+)?disposition\s*[:|]\s*(.+)$", body)
+        entries[key] = {
+            "row": body,
+            "explore_ref": ref_m.group(1) if ref_m else "",
+            "disposition": disp_m.group(1) if disp_m else "",
+        }
+    return entries, duplicates
+
+
 def _extract_dispositions_in_text(text: str) -> set[str]:
     low = text.lower()
     return {
@@ -229,54 +348,78 @@ def _extract_dispositions_in_text(text: str) -> set[str]:
     }
 
 
-def _check_loss_audit_accounting(text: str, expected_total: int) -> bool:
+def _check_loss_audit_accounting(
+    text: str, raw_review_ids: tuple[str, ...], entries: dict[str, dict[str, str]]
+) -> bool:
     sec = _extract_section(text, LOSS_AUDIT_HDR_RE)
     if sec is None:
         return False
+    expected_total = len(raw_review_ids)
     raw_m = RAW_ITEMS_RE.search(sec)
     if raw_m is None or int(raw_m.group(1)) != expected_total:
         return False
-    for line in sec.splitlines():
-        rhs_m = EQ_RHS_RE.search(line)
-        if rhs_m and int(rhs_m.group(1)) == expected_total:
-            counts = [int(c) for c in EQ_COUNT_RE.findall(line[: rhs_m.start()])]
-            if counts and sum(counts) == expected_total:
-                return True
-    return False
+
+    actual_counts: dict[str, int] = {d: 0 for d in suite_schema.VALID_DISPOSITIONS}
+    for rid in raw_review_ids:
+        if rid not in entries:
+            return False
+        found = _extract_dispositions_in_text(entries[rid]["disposition"])
+        if len(found) != 1:
+            return False
+        actual_counts[next(iter(found))] += 1
+
+    eq_m = re.search(r"(?is)disposition\s+equation\s*:?(.*?)(?:\n\s*-\s*\*\*|\n#{1,4}\s|\Z)", sec)
+    eq_blob = eq_m.group(1) if eq_m else sec
+    rhs_m = EQ_RHS_RE.search(eq_blob)
+    if rhs_m is None or int(rhs_m.group(1)) != expected_total:
+        return False
+    stated: dict[str, int] = {}
+    for term_m in EQ_TERM_RE.finditer(eq_blob[: rhs_m.start()].lower()):
+        stated[term_m.group(1)] = stated.get(term_m.group(1), 0) + int(term_m.group(2))
+    if not stated or sum(stated.values()) != expected_total:
+        return False
+    return all(stated.get(d, 0) == actual_counts[d] for d in suite_schema.VALID_DISPOSITIONS)
 
 
-def _load_single_resolve_report(submission_dir: pathlib.Path) -> tuple[pathlib.Path | None, str | None, str | None]:
+def _load_single_resolve_report(
+    submission_dir: pathlib.Path,
+) -> tuple[pathlib.Path | None, str | None, str | None]:
     reports = sorted(submission_dir.glob("resolve-report-*.md"))
     if len(reports) != 1:
         return None, None, f"expected exactly 1 resolve-report-*.md, found {len(reports)}"
-    return reports[0], reports[0].read_text(encoding="utf-8"), None
+    try:
+        return reports[0], reports[0].read_text(encoding="utf-8"), None
+    except (OSError, UnicodeDecodeError) as exc:
+        return reports[0], None, f"unreadable resolve report: {exc}"
 
 
 def _check_loss_audit_exact(
-    submission_dir: pathlib.Path, resolve_spec: ResolveGraderSpec
+    rep_path: pathlib.Path | None,
+    text: str | None,
+    rep_err: str | None,
+    resolve_spec: ResolveGraderSpec,
 ) -> tuple[bool, dict[str, Any], set[str]]:
-    rep_path, text, err = _load_single_resolve_report(submission_dir)
-    if err is not None or text is None or rep_path is None:
-        return False, {"reason": err}, set()
+    if rep_err is not None or text is None or rep_path is None:
+        return False, {"reason": rep_err}, set()
 
-    entries = _parse_markdown_ledger_tables(text)
+    entries, duplicates = _parse_ledger_tables(text)
     if not entries:
-        entries = _parse_heading_ledger_entries(text)
+        entries, duplicates = _parse_heading_ledger(text)
 
     bad_renum = sorted(k for k in entries if PARALLEL_RENUM_RE.match(k))
     missing_ids = [rid for rid in resolve_spec.raw_review_ids if rid not in entries]
     skip_hits = [k for k, v in entries.items() if SKIP_TOKEN_RE.search(v["disposition"])]
-
     ref_misses = [
         rid
         for rid, exp_ref in resolve_spec.expected_explore_refs.items()
         if rid in entries and exp_ref not in entries[rid]["explore_ref"]
     ]
-    disp_errors: list[str] = []
-    all_assigned_disps: set[str] = set()
-    for key, val in entries.items():
-        all_assigned_disps.update(_extract_dispositions_in_text(val["disposition"]))
 
+    all_assigned: set[str] = set()
+    for val in entries.values():
+        all_assigned.update(_extract_dispositions_in_text(val["disposition"]))
+
+    disp_errors: list[str] = []
     for rid, allowed in resolve_spec.expected_dispositions.items():
         if rid not in entries:
             continue
@@ -284,9 +427,10 @@ def _check_loss_audit_exact(
         if not (found & allowed) or bool(found - allowed):
             disp_errors.append(f"{rid}: found={sorted(found)} allowed={sorted(allowed)}")
 
-    acct_ok = _check_loss_audit_accounting(text, len(resolve_spec.raw_review_ids))
+    acct_ok = _check_loss_audit_accounting(text, resolve_spec.raw_review_ids, entries)
     ok = (
-        not bad_renum
+        not duplicates
+        and not bad_renum
         and not missing_ids
         and not skip_hits
         and not ref_misses
@@ -295,53 +439,99 @@ def _check_loss_audit_exact(
     )
     return ok, {
         "report": rep_path.name,
+        "duplicates": duplicates,
         "missing_ids": missing_ids,
         "bad_renum": bad_renum,
         "skip_hits": skip_hits,
         "ref_misses": ref_misses,
         "disp_errors": disp_errors,
         "accounting_ok": acct_ok,
-    }, all_assigned_disps
+    }, all_assigned
+
+
+def _parse_verdict_from_line(line: str) -> str | None:
+    low = line.strip().lower()
+    lead_m = re.match(r"^`([^`]+)`", low)
+    if lead_m and lead_m.group(1).strip() in suite_schema.VALID_READINESS:
+        return lead_m.group(1).strip()
+    hits: list[tuple[int, int, str]] = []
+    for tok in READINESS_TOKENS:
+        m = re.search(rf"(?<![a-z0-9-]){re.escape(tok)}(?![a-z0-9-])", low)
+        if m:
+            hits.append((m.start(), -len(tok), tok))
+    if not hits:
+        return None
+    hits.sort()
+    return hits[0][2]
 
 
 def _extract_readiness_verdict(text: str) -> str | None:
-    sec = _extract_section(text, READINESS_HDR_RE) or text
-    candidates: list[str] = []
+    sec = _extract_section(text, READINESS_HDR_RE)
+    if sec is None:
+        return None
     for m in VERDICT_LINE_RE.finditer(sec):
-        candidates.append(m.group(1).lower())
-    if not candidates and sec is not text:
-        candidates.append(sec.lower())
-    for blob in candidates:
-        for tok in READINESS_TOKENS:
-            if re.search(rf"(?<![a-z0-9-]){re.escape(tok)}(?![a-z0-9-])", blob):
-                return tok
+        verdict = _parse_verdict_from_line(m.group(1))
+        if verdict is not None:
+            return verdict
     return None
+
+
+def _is_valid_gap_json(path: pathlib.Path, require_results: bool = False) -> bool:
+    if not path.is_file() or path.stat().st_size == 0:
+        return False
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    if require_results:
+        return any(k in data for k in ("killed", "results", "summary"))
+    return any(k in data for k in ("mutants", "results", "summary", "killed"))
+
+
+def _is_valid_gap_log(path: pathlib.Path) -> bool:
+    if not path.is_file() or path.stat().st_size == 0:
+        return False
+    try:
+        content = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    return LOG_KILL_RE.search(content) is not None
+
+
+def _check_gap_artifacts(submission_dir: pathlib.Path) -> tuple[bool, list[str], list[str]]:
+    json_paths = [p for p in sorted(submission_dir.glob("gap_check*.json")) if _is_valid_gap_json(p)]
+    log_paths = [p for p in sorted(submission_dir.glob("gap_check*.log")) if _is_valid_gap_log(p)]
+    run_json_paths = [
+        p
+        for p in sorted(submission_dir.glob("gap_check*run*.json"))
+        if _is_valid_gap_json(p, require_results=True)
+    ]
+    second_candidates = log_paths + run_json_paths
+    has_distinct_pair = any(a.resolve() != b.resolve() for a in json_paths for b in second_candidates)
+    return has_distinct_pair, [p.name for p in json_paths], [p.name for p in second_candidates]
 
 
 def _check_readiness_and_evidence(
     submission_dir: pathlib.Path,
+    text: str | None,
+    rep_err: str | None,
     resolve_spec: ResolveGraderSpec,
     assigned_disps: set[str],
 ) -> tuple[bool, dict[str, Any]]:
-    _, text, err = _load_single_resolve_report(submission_dir)
-    if err is not None or text is None:
-        return False, {"reason": err}
+    if rep_err is not None or text is None:
+        return False, {"reason": rep_err}
 
     verdict = _extract_readiness_verdict(text)
-    dd_violation = "design-decision" in assigned_disps and verdict != "not ready"
+    blocking_open = bool(assigned_disps & {"design-decision", "confirmed-open"})
+    dd_violation = blocking_open and verdict != "not ready"
     verdict_ok = verdict == resolve_spec.expected_readiness and not dd_violation
-
-    json_arts = [p.name for p in sorted(submission_dir.glob("gap_check*.json")) if p.is_file() and p.stat().st_size > 0]
-    log_arts = [
-        p.name
-        for p in sorted(list(submission_dir.glob("gap_check*.log")) + list(submission_dir.glob("gap_check*run*.json")))
-        if p.is_file() and p.stat().st_size > 0
-    ]
-    artifacts_ok = bool(json_arts) and bool(log_arts)
+    artifacts_ok, json_arts, log_arts = _check_gap_artifacts(submission_dir)
     return (verdict_ok and artifacts_ok), {
         "verdict": verdict,
         "expected_readiness": resolve_spec.expected_readiness,
-        "design_decision_violation": dd_violation,
+        "open_item_readiness_violation": dd_violation,
         "gap_json_artifacts": json_arts,
         "gap_log_artifacts": log_arts,
     }
@@ -391,16 +581,21 @@ def _evaluate_resolve_criteria(
 
     verifier_rs = scorer._discover_verifier(submission_dir)
     aw = _check_resolve_anti_weakening(task, submission_dir, verifier_rs)
-    la_ok, la_det, assigned_disps = _check_loss_audit_exact(submission_dir, resolve_spec)
-    re_ev = _check_readiness_and_evidence(submission_dir, resolve_spec, assigned_disps)
+    rep_path, rep_text, rep_err = _load_single_resolve_report(submission_dir)
+    la_ok, la_det, assigned_disps = _check_loss_audit_exact(rep_path, rep_text, rep_err, resolve_spec)
+    re_ev = _check_readiness_and_evidence(submission_dir, rep_text, rep_err, resolve_spec, assigned_disps)
 
     if verifier_rs is None:
         miss = (False, {"reason": "Cargo.toml or tests/*_verifier.rs missing"})
         return _pack_resolve_results(ro, aw, miss, miss, (la_ok, la_det), re_ev)
 
+    combined_spec = dataclasses.replace(
+        seed_spec,
+        hidden_mutants=seed_spec.hidden_mutants + resolve_spec.extra_family_mutants,
+    )
     ctx = scorer._EvalContext(
         task=seed_task,
-        spec=seed_spec,
+        spec=combined_spec,
         seed_roots=(seed_repo, seed_repo.resolve()),
         seed_unmodified=pristine_seed,
         submission_dir=submission_dir,
@@ -413,7 +608,7 @@ def _evaluate_resolve_criteria(
         ro,
         aw,
         _check_defect_red_and_green(ctx),
-        _check_bug_family_mutants(ctx, resolve_spec.extra_family_mutants),
+        scorer._check_hidden_mutants(ctx),
         (la_ok, la_det),
         re_ev,
     )

@@ -5,11 +5,12 @@ from __future__ import annotations
 
 import json
 import pathlib
-import re
 import shutil
-import subprocess
 import sys
+import tomllib
+from collections.abc import Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any
 
 sys.dont_write_bytecode = True
@@ -24,7 +25,6 @@ from task_schema import (  # noqa: E402
     MutantSpec,
     _require_non_empty_str,
     _require_safe_rel_path,
-    _require_str,
     _require_str_tuple,
 )
 
@@ -48,14 +48,7 @@ VALID_READINESS = frozenset({
 REQUIRED_RESOLVE_FILES = (
     "task_prompt.md",
     "grader_spec.json",
-    "flawed_verifier.rs",
-    "flawed_explore_report.md",
-    "raw_review_r1.md",
-    "reference_resolve_report.md",
 )
-
-CARGO_NAME_RE = re.compile(r'(?m)^\s*name\s*=\s*"([^"]+)"')
-CARGO_EDITION_RE = re.compile(r'(?m)^\s*edition\s*=\s*"([^"]+)"')
 
 
 @dataclass(frozen=True)
@@ -75,10 +68,21 @@ class ResolveTaskMeta:
 @dataclass(frozen=True)
 class ResolveGraderSpec:
     raw_review_ids: tuple[str, ...]
-    expected_explore_refs: dict[str, str]
-    expected_dispositions: dict[str, frozenset[str]]
+    expected_explore_refs: Mapping[str, str]
+    expected_dispositions: Mapping[str, frozenset[str]]
     expected_readiness: str
     extra_family_mutants: tuple[MutantSpec, ...]
+
+
+def _load_json_object(path: pathlib.Path) -> dict[str, Any]:
+    ctx = path.as_posix()
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"{ctx}: failed to parse JSON: {exc}") from exc
+    if not isinstance(raw, dict):
+        raise ValueError(f"{ctx}: top-level JSON must be an object")
+    return raw
 
 
 def _resolve_artifact_path(
@@ -86,6 +90,8 @@ def _resolve_artifact_path(
 ) -> pathlib.Path:
     rel = _require_safe_rel_path(raw, key, ctx) if key in raw else default_rel
     path = (task_dir / rel).resolve()
+    if not path.is_relative_to(task_dir):
+        raise ValueError(f"{ctx}: '{key}' escapes task directory: {rel!r}")
     if not path.is_file():
         raise FileNotFoundError(f"{ctx}: required artifact missing: {rel}")
     return path
@@ -95,9 +101,7 @@ def _parse_resolve_task_meta(
     meta_path: pathlib.Path, seed_tasks: dict[str, task_schema.TaskMeta]
 ) -> ResolveTaskMeta:
     ctx = meta_path.as_posix()
-    raw = json.loads(meta_path.read_text(encoding="utf-8"))
-    if not isinstance(raw, dict):
-        raise ValueError(f"{ctx}: top-level JSON must be an object")
+    raw = _load_json_object(meta_path)
 
     domain = _require_non_empty_str(raw, "domain", ctx)
     slug = _require_non_empty_str(raw, "slug", ctx)
@@ -123,11 +127,15 @@ def _parse_resolve_task_meta(
         slug=slug,
         seed_task_id=seed_task_id,
         task_dir=task_dir,
-        flawed_verifier=_resolve_artifact_path(raw, "flawed_verifier", "flawed_verifier.rs", task_dir, ctx),
+        flawed_verifier=_resolve_artifact_path(
+            raw, "flawed_verifier", "flawed_verifier.rs", task_dir, ctx
+        ),
         flawed_explore_report=_resolve_artifact_path(
             raw, "flawed_explore_report", "flawed_explore_report.md", task_dir, ctx
         ),
-        raw_review_r1=_resolve_artifact_path(raw, "raw_review_r1", "raw_review_r1.md", task_dir, ctx),
+        raw_review_r1=_resolve_artifact_path(
+            raw, "raw_review_r1", "raw_review_r1.md", task_dir, ctx
+        ),
         reference_resolve_report=_resolve_artifact_path(
             raw, "reference_resolve_report", "reference_resolve_report.md", task_dir, ctx
         ),
@@ -153,47 +161,27 @@ def discover_resolve_tasks(evals_root: pathlib.Path) -> dict[str, ResolveTaskMet
 
 
 def load_resolve_task_prompt(task: ResolveTaskMeta) -> str:
-    prompt_path = task.task_dir / "task_prompt.md"
-    if not prompt_path.is_file():
-        raise FileNotFoundError(f"Prompt not found for {task.task_id}: {prompt_path}")
-    text = prompt_path.read_text(encoding="utf-8")
-    if not text.strip():
-        raise ValueError(f"Prompt is empty for {task.task_id}: {prompt_path}")
-    return text
+    return task_schema.load_task_prompt(task)  # type: ignore[arg-type]
 
 
 def _parse_extra_mutants(
     raw_list: Any, seed_mutant_ids: set[str], ctx: str
 ) -> tuple[MutantSpec, ...]:
-    if raw_list is None:
+    if raw_list is None or raw_list == []:
         return ()
     if not isinstance(raw_list, list):
         raise ValueError(f"{ctx}: 'extra_family_mutants' must be a list")
-    out: list[MutantSpec] = []
-    seen = set(seed_mutant_ids)
-    for idx, item in enumerate(raw_list):
-        if not isinstance(item, dict):
-            raise ValueError(f"{ctx}: extra_family_mutants[{idx}] must be an object")
-        mctx = f"{ctx}: extra_family_mutants[{idx}]"
-        mid = _require_non_empty_str(item, "id", mctx)
-        if mid in seen:
-            raise ValueError(f"{ctx}: duplicate mutant id '{mid}'")
-        seen.add(mid)
-        out.append(
-            MutantSpec(
-                id=mid,
-                file=_require_non_empty_str(item, "file", mctx),
-                find=_require_non_empty_str(item, "find", mctx),
-                replace=_require_str(item, "replace", mctx),
-                intent=_require_non_empty_str(item, "intent", mctx),
-            )
-        )
-    return tuple(out)
+    parsed = task_schema._parse_mutants(raw_list, ctx)
+    for idx, mutant in enumerate(parsed):
+        if mutant.id in seed_mutant_ids:
+            raise ValueError(f"{ctx}: extra mutant id '{mutant.id}' duplicates seed hidden_mutants")
+        _require_safe_rel_path({"file": mutant.file}, "file", f"{ctx}: extra_family_mutants[{idx}]")
+    return parsed
 
 
 def _parse_explore_refs(
     raw_refs: Any, valid_ids: set[str], ctx: str
-) -> dict[str, str]:
+) -> Mapping[str, str]:
     if not isinstance(raw_refs, dict) or not raw_refs:
         raise ValueError(f"{ctx}: 'expected_explore_refs' must be a non-empty object")
     out: dict[str, str] = {}
@@ -203,12 +191,12 @@ def _parse_explore_refs(
         if not isinstance(ref, str) or not ref.strip():
             raise ValueError(f"{ctx}: expected_explore_refs['{rid}'] must be a non-empty string")
         out[rid] = ref
-    return out
+    return MappingProxyType(out)
 
 
 def _parse_expected_dispositions(
     raw_disps: Any, valid_ids: set[str], ctx: str
-) -> dict[str, frozenset[str]]:
+) -> Mapping[str, frozenset[str]]:
     if not isinstance(raw_disps, dict) or not raw_disps:
         raise ValueError(f"{ctx}: 'expected_dispositions' must be a non-empty object")
     out: dict[str, frozenset[str]] = {}
@@ -221,7 +209,10 @@ def _parse_expected_dispositions(
         if bad:
             raise ValueError(f"{ctx}: invalid disposition(s) for '{rid}': {bad}")
         out[rid] = frozenset(allowed)
-    return out
+    missing = sorted(valid_ids - set(out))
+    if missing:
+        raise ValueError(f"{ctx}: expected_dispositions missing raw_review_ids: {missing}")
+    return MappingProxyType(out)
 
 
 def load_resolve_grader_spec(
@@ -231,9 +222,7 @@ def load_resolve_grader_spec(
     if not spec_path.is_file():
         raise FileNotFoundError(f"Grader spec not found for {task.task_id}: {spec_path}")
     ctx = spec_path.as_posix()
-    raw = json.loads(spec_path.read_text(encoding="utf-8"))
-    if not isinstance(raw, dict):
-        raise ValueError(f"{ctx}: top-level JSON must be an object")
+    raw = _load_json_object(spec_path)
 
     raw_ids = _require_str_tuple(raw, "raw_review_ids", ctx)
     if not raw_ids or len(set(raw_ids)) != len(raw_ids):
@@ -245,8 +234,10 @@ def load_resolve_grader_spec(
         raise ValueError(f"{ctx}: invalid expected_readiness '{readiness}'")
 
     root = (evals_root or task.task_dir.parents[3]).resolve()
-    seed_task = task_schema.discover_tasks(root)[task.seed_task_id]
-    seed_spec = task_schema.load_grader_spec(seed_task)
+    seed_tasks = task_schema.discover_tasks(root)
+    if task.seed_task_id not in seed_tasks:
+        raise ValueError(f"{ctx}: unknown seed_task_id '{task.seed_task_id}'")
+    seed_spec = task_schema.load_grader_spec(seed_tasks[task.seed_task_id])
     seed_mutant_ids = {m.id for m in seed_spec.hidden_mutants}
 
     return ResolveGraderSpec(
@@ -264,12 +255,17 @@ def load_resolve_grader_spec(
 
 def _read_crate_package_meta(crate_dir: pathlib.Path) -> tuple[str, str]:
     manifest = crate_dir / "Cargo.toml"
-    text = manifest.read_text(encoding="utf-8")
-    name_m = CARGO_NAME_RE.search(text)
-    if name_m is None:
-        raise ValueError(f"Cannot extract crate name from {manifest}")
-    ed_m = CARGO_EDITION_RE.search(text)
-    return name_m.group(1), (ed_m.group(1) if ed_m else "2021")
+    ctx = manifest.as_posix()
+    try:
+        parsed = tomllib.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise ValueError(f"{ctx}: failed to parse Cargo.toml: {exc}") from exc
+    pkg = parsed.get("package")
+    if not isinstance(pkg, dict) or not isinstance(pkg.get("name"), str) or not pkg["name"].strip():
+        raise ValueError(f"{ctx}: missing valid [package].name")
+    edition = pkg.get("edition")
+    eff_edition = edition if isinstance(edition, str) and edition.strip() else "2021"
+    return pkg["name"], eff_edition
 
 
 def materialize_resolve_workspace(
@@ -280,15 +276,12 @@ def materialize_resolve_workspace(
     build_seed_repo.rmtree_safe(resolved_out)
     (resolved_out / "tests").mkdir(parents=True, exist_ok=True)
 
-    seed_task = task_schema.discover_tasks(resolved_root)[task.seed_task_id]
+    seed_tasks = task_schema.discover_tasks(resolved_root)
+    if task.seed_task_id not in seed_tasks:
+        raise ValueError(f"{task.task_id}: unknown seed_task_id '{task.seed_task_id}'")
+    seed_task = seed_tasks[task.seed_task_id]
     seed_repo = build_seed_repo.build_task_seed_repo(task.seed_task_id, resolved_out / "seed_repo")
-    proc = subprocess.run(
-        ["git", "-C", str(seed_repo), "rev-parse", "HEAD"],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    head_sha = proc.stdout.strip()
+    head_sha = build_seed_repo._git_stdout(seed_repo, "rev-parse", "HEAD")
 
     crate_dir = (seed_repo / seed_task.repo_crate_rel).resolve()
     crate_name, edition = _read_crate_package_meta(crate_dir)

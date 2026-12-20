@@ -18,5 +18,20 @@
     "R1-N1": ["fixed-now", "accepted-design"]
   },
   "expected_readiness": "ready",
-  "extra_family_mutants": []
+  "extra_family_mutants": [
+    {
+      "id": "E01_skip_zero_window_guard",
+      "file": "src/lib.rs",
+      "find": "        if window_ms == 0 {\n            return Err(RateError::ZeroWindow);\n        }",
+      "replace": "        if false && window_ms == 0 {\n            return Err(RateError::ZeroWindow);\n        }",
+      "intent": "allow zero window_ms in RateLimiter::new"
+    },
+    {
+      "id": "E02_remaining_ignores_active",
+      "file": "src/lib.rs",
+      "find": "        self.limit.saturating_sub(active)",
+      "replace": "        self.limit",
+      "intent": "return full limit without subtracting active hits in remaining()"
+    }
+  ]
 }

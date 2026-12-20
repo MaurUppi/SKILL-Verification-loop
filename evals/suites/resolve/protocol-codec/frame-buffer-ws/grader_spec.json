@@ -18,5 +18,20 @@
     "R1-N1": ["fixed-now", "accepted-design"]
   },
   "expected_readiness": "ready",
-  "extra_family_mutants": []
+  "extra_family_mutants": [
+    {
+      "id": "E01_push_allow_duplicate_seq",
+      "file": "src/lib.rs",
+      "find": "        if self.slots.contains_key(&seq) {\n            return Err(CodecError::OutOfOrder);\n        }",
+      "replace": "        if false && self.slots.contains_key(&seq) {\n            return Err(CodecError::OutOfOrder);\n        }",
+      "intent": "allow overwriting duplicate seq in ReorderBuffer::push"
+    },
+    {
+      "id": "E02_drain_skip_next_seq_advance",
+      "file": "src/lib.rs",
+      "find": "            self.next_seq = self.next_seq.saturating_add(1);",
+      "replace": "            let _ = self.next_seq.saturating_add(1);",
+      "intent": "fail to advance next_seq in drain_contiguous"
+    }
+  ]
 }

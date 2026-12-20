@@ -18,5 +18,13 @@
     "R1-N1": ["fixed-now", "accepted-design"]
   },
   "expected_readiness": "not ready",
-  "extra_family_mutants": []
+  "extra_family_mutants": [
+    {
+      "id": "E01_skip_in_flight_dup",
+      "file": "src/lib.rs",
+      "find": "        if self.in_flight.contains(&id) || self.completed.contains(&id) {",
+      "replace": "        if self.completed.contains(&id) {",
+      "intent": "allow starting a job id that is already in flight"
+    }
+  ]
 }

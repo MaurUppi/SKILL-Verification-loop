@@ -18,5 +18,20 @@
     "R1-N1": ["fixed-now", "accepted-design"]
   },
   "expected_readiness": "not ready",
-  "extra_family_mutants": []
+  "extra_family_mutants": [
+    {
+      "id": "E01_decode_reject_max_len",
+      "file": "src/lib.rs",
+      "find": "    if len > MAX_VALUE_LEN {",
+      "replace": "    if len >= MAX_VALUE_LEN {",
+      "intent": "reject valid MAX_VALUE_LEN in decode_tlv"
+    },
+    {
+      "id": "E02_decode_skip_zero_tag",
+      "file": "src/lib.rs",
+      "find": "    if tag == 0 {\n        return Err(TlvError::InvalidTag);\n    }",
+      "replace": "    if false && tag == 0 {\n        return Err(TlvError::InvalidTag);\n    }",
+      "intent": "skip tag == 0 guard in decode_tlv"
+    }
+  ]
 }

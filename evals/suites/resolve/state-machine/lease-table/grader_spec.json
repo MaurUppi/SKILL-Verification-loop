@@ -18,5 +18,20 @@
     "R1-N1": ["fixed-now", "accepted-design"]
   },
   "expected_readiness": "not ready",
-  "extra_family_mutants": []
+  "extra_family_mutants": [
+    {
+      "id": "E01_acquire_allow_gt_cap",
+      "file": "src/lib.rs",
+      "find": "        if !is_active && self.active_len(now) >= self.cap {",
+      "replace": "        if !is_active && self.active_len(now) > self.cap {",
+      "intent": "allow acquiring one extra lease beyond capacity"
+    },
+    {
+      "id": "E02_active_len_le_exp",
+      "file": "src/lib.rs",
+      "find": "        self.entries.values().filter(|&&exp| now < exp).count()",
+      "replace": "        self.entries.values().filter(|&&exp| now <= exp).count()",
+      "intent": "count boundary-expired lease (now == exp) as active"
+    }
+  ]
 }

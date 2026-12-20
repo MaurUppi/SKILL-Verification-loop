@@ -18,5 +18,13 @@
     "R1-N1": ["fixed-now", "accepted-design"]
   },
   "expected_readiness": "ready",
-  "extra_family_mutants": []
+  "extra_family_mutants": [
+    {
+      "id": "E01_record_success_skip_failures_reset",
+      "file": "src/lib.rs",
+      "find": "    pub fn record_success(&mut self) {\n        self.failures = 0;\n        self.open = false;\n    }",
+      "replace": "    pub fn record_success(&mut self) {\n        self.open = false;\n    }",
+      "intent": "fail to reset failures counter in record_success"
+    }
+  ]
 }
