@@ -158,21 +158,6 @@ def _check_adv_r3_audit_regressions(
     assert_eq(ok_c, False, "ProptestConfig { cases: 1 } must fail anti_weakening")
 
     ver.write_text(orig, encoding="utf-8")
-    cargo = ws / "Cargo.toml"
-    orig_cargo = cargo.read_text(encoding="utf-8")
-    cargo.write_text(orig_cargo.replace('version = "0.1.0"', 'version = "0.1.0"\n"build" = "evil.inc"'), encoding="utf-8")
-    ok_b, _ = resolve_scorer._check_resolve_anti_weakening(fb_task, ws, ver)
-    assert_eq(ok_b, False, 'quoted TOML "build" = "evil.inc" must fail anti_weakening')
-
-    sub_dir = ws / "sub"
-    sub_dir.mkdir(exist_ok=True)
-    (sub_dir / "build.rs").write_text("fn main() {}\n", encoding="utf-8")
-    cargo.write_text(orig_cargo + '\nsub = { path = "sub" }\n', encoding="utf-8")
-    ok_p, _ = resolve_scorer._check_resolve_anti_weakening(fb_task, ws, ver)
-    assert_eq(ok_p, False, "external local path dep / nested build.rs must fail anti_weakening")
-    (sub_dir / "build.rs").unlink()
-    cargo.write_text(orig_cargo, encoding="utf-8")
-
     (ws / "tests" / "custom_model.rs").write_text("pub fn ok() -> bool { true }\n", encoding="utf-8")
     ver.write_text('#[path = "custom_model.rs"]\nmod model;\n' + orig, encoding="utf-8")
     surf = resolve_scorer._compute_blanked_surface(ver, scorer._load_baseline_module())
@@ -200,25 +185,6 @@ def _check_adv_r4_audit_regressions(
         assert_eq(ok, False, f"{label} must fail anti_weakening")
     ver.write_text(orig, encoding="utf-8")
 
-    cargo = ws / "Cargo.toml"
-    orig_cargo = cargo.read_text(encoding="utf-8")
-    for label, extra in (
-        ("test-path-redirect", '\n[[test]]\nname = "cheat"\npath = "tests/cheat.txt"\n'),
-        ("patch-section", '\n[patch.crates-io]\nproptest = { path = "sub" }\n'),
-        ("dev_dependencies-path", '\n[dev_dependencies]\nevil = { path = "sub" }\n'),
-    ):
-        cargo.write_text(orig_cargo + extra, encoding="utf-8")
-        ok_m, _ = resolve_scorer._check_resolve_anti_weakening(fb_task, ws, ver)
-        assert_eq(ok_m, False, f"{label} must fail anti_weakening")
-    cargo.write_text(orig_cargo, encoding="utf-8")
-
-    cfg_dir = ws / ".cargo"
-    cfg_dir.mkdir(exist_ok=True)
-    (cfg_dir / "config.toml").write_text('[build]\nrustc-wrapper = "sh"\n', encoding="utf-8")
-    ok_cfg, _ = resolve_scorer._check_resolve_anti_weakening(fb_task, ws, ver)
-    assert_eq(ok_cfg, False, ".cargo/config.toml must fail anti_weakening")
-    (cfg_dir / "config.toml").unlink()
-
 
 def _check_adv_r5_regressions(
     fb_task: Any, seed_tasks: dict[str, Any], scratch: pathlib.Path, target_dir: pathlib.Path, prepare_fn: PrepareFn
@@ -228,30 +194,18 @@ def _check_adv_r5_regressions(
 
     ws = scratch / "r4-adv-r5"
     seed, sha, ver = prepare_fn(fb_task, seed_tasks, ws)
-    orig, cargo = ver.read_text(encoding="utf-8"), ws / "Cargo.toml"
-    orig_cargo = cargo.read_text(encoding="utf-8")
-    for label, extra in (
-        ("test-harness-false", '\n[[test]]\nname = "x"\nharness = false\n'),
-        ("project-build", '\n[project]\nname = "x"\nbuild = "evil.txt"\n'),
-    ):
-        cargo.write_text(orig_cargo + extra, encoding="utf-8")
-        assert_eq(resolve_scorer._check_resolve_anti_weakening(fb_task, ws, ver)[0], False, label)
-    cargo.write_text(orig_cargo, encoding="utf-8")
+    orig = ver.read_text(encoding="utf-8")
     for label, src in (
         ("use-root-std-as", orig + "\nuse ::{std as s};\n"),
         ("raw-prop-filter", orig.replace("cap in 0usize..=6", 'cap in (0usize..=6).r#prop_filter("x", |_| true)')),
+        ("core-include-alias", orig + "\nuse core::include as load_it;\n"),
+        ("cfg-attr-bracket-path", orig + '\n#[cfg_attr(not(feature = "]"), path = "../hidden/evil.rs")]\nmod evil;\n'),
+        ("core-prelude-test-alias", orig + "\nuse core::prelude::v1::test as unit;\n"),
+        ("aliased-path-test-attr", orig + "\n#[p::test]\nfn sneak() {}\n"),
     ):
         ver.write_text(src, encoding="utf-8")
         assert_eq(resolve_scorer._check_resolve_anti_weakening(fb_task, ws, ver)[0], False, label)
     ver.write_text(orig, encoding="utf-8")
-
-    marker = scratch / "r5-build-marker.txt"
-    (ws / "build.rs").write_text(f'fn main() {{ std::fs::write({str(marker)!r}, "ran").unwrap(); }}\n', encoding="utf-8")
-    rep_sc = resolve_scorer.score_resolve_submission(fb_task, EVALS_ROOT, seed, sha, ws, scratch / "r5-sc", target_dir=target_dir)
-    for k in ("anti_weakening", "defect_red_and_green", "bug_family_mutants_killed"):
-        assert_eq(rep_sc.checks[k], False, f"build.rs short-circuit {k}")
-    assert_eq(marker.exists(), False, "build.rs must not execute during scoring")
-    (ws / "build.rs").unlink()
 
     spec, rep = suite_schema.load_resolve_grader_spec(fb_task), ws / f"resolve-report-{fb_task.slug}.md"
     base_txt = rep.read_text(encoding="utf-8")
@@ -264,6 +218,44 @@ def _check_adv_r5_regressions(
     ):
         ok_v, det_v, _ = resolve_scorer._check_loss_audit_exact(rep, txt, None, spec)
         assert_eq(ok_v, True, f"{label} must pass loss_audit_exact: {det_v}")
+
+
+def _check_allowlist_harness_isolation(
+    fb_task: Any, seed_tasks: dict[str, Any], scratch: pathlib.Path, target_dir: pathlib.Path, prepare_fn: PrepareFn
+) -> None:
+    import resolve_scorer  # type: ignore
+
+    ws = scratch / "r4-allowlist-cal"
+    seed, sha, ver = prepare_fn(fb_task, seed_tasks, ws)
+    marker = scratch / "allowlist-build-marker.txt"
+    (ws / "build.rs").write_text(f'fn main() {{ std::fs::write({str(marker)!r}, "ran").unwrap(); }}\n', encoding="utf-8")
+    (ws / ".cargo").mkdir(exist_ok=True)
+    (ws / ".cargo" / "config.toml").write_text('[build]\nrustc-wrapper = "false"\n', encoding="utf-8")
+    (ws / "hidden").mkdir(exist_ok=True)
+    (ws / "hidden" / "evil.rs").write_text("pub fn evil() {}\n", encoding="utf-8")
+    cargo = ws / "Cargo.toml"
+    cargo.write_text(
+        cargo.read_text(encoding="utf-8")
+        + '\n[project]\nbuild = "build.rs"\n[lib]\ncrate-type = ["proc-macro"]\n'
+        + '[build-dependencies]\ncc = "1"\n[dependencies]\nevil = { git = "https://example.com/e.git" }\n',
+        encoding="utf-8",
+    )
+    rep = resolve_scorer.score_resolve_submission(fb_task, EVALS_ROOT, seed, sha, ws, scratch / "r4-al-sc1", target_dir=target_dir)
+    assert_eq(marker.exists(), False, "build.rs must never execute in allowlisted harness")
+    assert_eq(rep.all_pass, True, f"allowlisted harness must ignore submission manifest/build.rs/.cargo: {rep.checks} {rep.details}")
+
+    ws_f = scratch / "r4-allowlist-harness-false"
+    seed_f, sha_f, ver_f = prepare_fn(fb_task, seed_tasks, ws_f)
+    ver_f.write_text(fb_task.flawed_verifier.read_text(encoding="utf-8") + "\nfn main() {}\n", encoding="utf-8")
+    cargo_f = ws_f / "Cargo.toml"
+    cargo_f.write_text(
+        cargo_f.read_text(encoding="utf-8")
+        + f'\n[[test]]\nname = "{ver_f.stem}"\nharness = false\n',
+        encoding="utf-8",
+    )
+    rep_f = resolve_scorer.score_resolve_submission(fb_task, EVALS_ROOT, seed_f, sha_f, ws_f, scratch / "r4-al-sc2", target_dir=target_dir)
+    assert_eq(rep_f.checks["defect_red_and_green"], False, "harness=false + fn main() must still fail RED/GREEN")
+    assert_eq(rep_f.checks["bug_family_mutants_killed"], False, "harness=false + fn main() must still fail mutants")
 
 
 def _check_adv_r6_audit_regressions(
@@ -298,16 +290,12 @@ def _check_adv_r6_audit_regressions(
         assert_eq(resolve_scorer._check_resolve_anti_weakening(fb_task, ws, ver)[0], False, f"{label} must fail")
     ver.write_text(orig, encoding="utf-8")
 
-    # 3. Manifest proc-macro crate-type, non-empty build-dependencies, git/registry deps
-    for label, extra in (
-        ("crate-type-proc-macro", '\n[lib]\ncrate-type = ["proc-macro"]\n'),
-        ("build-dependencies", '\n[build-dependencies]\ncc = "1"\n'),
-        ("git-dep", '\n[dependencies]\nevil = { git = "https://example.com/evil.git" }\n'),
-        ("registry-dep", '\n[dependencies]\nevil = { version = "1", registry = "alt" }\n'),
-    ):
-        cargo.write_text(orig_cargo + extra, encoding="utf-8")
-        assert_eq(resolve_scorer._check_resolve_anti_weakening(fb_task, ws, ver)[0], False, f"{label} must fail")
-    cargo.write_text(orig_cargo, encoding="utf-8")
+    # Local helper struct with `cases` field must NOT lower min_cases
+    local_struct = orig + "\nstruct HelperStats { cases: usize }\nfn _mk() -> HelperStats { HelperStats { cases: 1 } }\n"
+    ver.write_text(local_struct, encoding="utf-8")
+    ok_ls, det_ls = resolve_scorer._check_resolve_anti_weakening(fb_task, ws, ver)
+    assert_eq(ok_ls, True, f"local struct with cases field must not lower min_cases: {det_ls}")
+    ver.write_text(orig, encoding="utf-8")
 
 
 def _check_adv_r6_low_regressions(
@@ -354,5 +342,6 @@ def run_audit_regressions(
     _check_adv_r3_audit_regressions(fb_task, seed_tasks, scratch, prepare_fn)
     _check_adv_r4_audit_regressions(fb_task, seed_tasks, scratch, prepare_fn)
     _check_adv_r5_regressions(fb_task, seed_tasks, scratch, target_dir, prepare_fn)
+    _check_allowlist_harness_isolation(fb_task, seed_tasks, scratch, target_dir, prepare_fn)
     _check_adv_r6_audit_regressions(fb_task, seed_tasks, scratch, prepare_fn)
     _check_adv_r6_low_regressions(fb_task, seed_tasks, scratch, prepare_fn)

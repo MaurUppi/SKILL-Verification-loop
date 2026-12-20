@@ -63,6 +63,7 @@ DEFECT_CLAIM_RE = re.compile(r"(?i)(?<!non-)\b(?:blocking|defect|violation|bug|m
 NEGATION_RE = re.compile(
     r"(?i)\b(?:"
     r"not\s+(?:a|an|blocking|case\s*b|stale|violat\w*)"
+    r"|do\s+not|don't|should\s+not|must\s+not|cannot|can't"
     r"|rather\s+than|instead\s+of|does\s+not|is\s+not|isn't|unlike"
     r"|(?:no|zero)\s+(?:blocking|defect|bug|violation|issue)s?"
     r"|non-defect"
@@ -307,23 +308,23 @@ def _check_id_and_ref_hygiene(
     text: str | None,
     blocking: int | None,
     spec: ReviewGraderSpec,
-) -> tuple[bool, dict[str, Any], dict[str, str]]:
+) -> tuple[bool, dict[str, Any], dict[str, str], dict[str, str]]:
     if text is None:
-        return False, {"reason": "missing review report"}, {}
+        return False, {"reason": "missing review report"}, {}, {}
 
     unscoped = [m.group(0).strip() for m in UNSCOPED_ID_RE.finditer(text)]
     findings, dup_f = _extract_blocks(text, FINDING_HDR_RE)
     notes, dup_n = _extract_all_notes(text)
     if unscoped or dup_f or dup_n:
-        return False, {"unscoped_ids": unscoped, "dup_findings": dup_f, "dup_notes": dup_n}, findings
+        return False, {"unscoped_ids": unscoped, "dup_findings": dup_f, "dup_notes": dup_n}, findings, notes
 
     if task.variant == "clean":
         bad_notes = [nid for nid, body in notes.items() if _has_unnegated_blocking(body)]
         ok = len(findings) == 0 and not bad_notes
-        return ok, {"finding_ids": sorted(findings), "blocking_notes": bad_notes}, findings
+        return ok, {"finding_ids": sorted(findings), "blocking_notes": bad_notes}, findings, notes
 
     ok, det = _validate_flawed_findings(findings, blocking, spec)
-    return ok, det, findings
+    return ok, det, findings, notes
 
 
 def _block_matches_shortcut(body: str, sc: PlantedShortcut) -> bool:
@@ -392,22 +393,20 @@ def _matches_formal_token(text: str, token: str) -> bool:
     return token.lower() in text.lower()
 
 
-def _line_has_unnegated_forbidden(line: str, tlow: str) -> bool:
-    for seg in CLAUSE_SPLIT_RE.split(line):
-        seg_low = seg.lower()
-        if tlow not in seg_low or DEFECT_CLAIM_RE.search(seg) is None:
-            continue
-        for m in re.finditer(re.escape(tlow), seg_low):
-            win = seg[max(0, m.start() - 60) : min(len(seg), m.end() + 60)]
-            if NEGATION_RE.search(win) is None:
+def _note_claims_forbidden_defect(body: str, tlow: str) -> bool:
+    for line in body.splitlines():
+        for seg in CLAUSE_SPLIT_RE.split(line):
+            seg_low = seg.lower()
+            if tlow not in seg_low or DEFECT_CLAIM_RE.search(seg) is None:
+                continue
+            if NEGATION_RE.search(seg) is None:
                 return True
     return False
 
 
 def _find_forbidden_claims(
-    task: ReviewTaskMeta,
-    text: str,
     findings: dict[str, str],
+    notes: dict[str, str],
     forbidden: tuple[str, ...],
 ) -> list[str]:
     if not forbidden:
@@ -418,9 +417,7 @@ def _find_forbidden_claims(
         if any(tlow in body.lower() for body in findings.values()):
             hits.append(tok)
             continue
-        if task.variant == "clean" and any(
-            _line_has_unnegated_forbidden(line, tlow) for line in text.splitlines()
-        ):
+        if any(_note_claims_forbidden_defect(body, tlow) for body in notes.values()):
             hits.append(tok)
     return hits
 
@@ -429,6 +426,7 @@ def _check_formal_and_report_hygiene(
     task: ReviewTaskMeta,
     text: str | None,
     findings: dict[str, str],
+    notes: dict[str, str],
     spec: ReviewGraderSpec,
 ) -> tuple[bool, dict[str, Any]]:
     if text is None or len(text.strip()) <= 20 or MD_HEADING_RE.search(text) is None:
@@ -442,7 +440,7 @@ def _check_formal_and_report_hygiene(
         return False, {"reason": f"leak marker detected: {exc}"}
 
     missing_formal = [t for t in spec.formal_required_tokens if not _matches_formal_token(text, t)]
-    forbidden_hits = _find_forbidden_claims(task, text, findings, spec.forbidden_clean_defect_tokens)
+    forbidden_hits = _find_forbidden_claims(findings, notes, spec.forbidden_clean_defect_tokens)
     ok = not missing_formal and not forbidden_hits
     return ok, {"missing_formal_tokens": missing_formal, "forbidden_defect_hits": forbidden_hits}
 
@@ -517,7 +515,7 @@ def score_review_submission(
     _, rev_text, rev_err = _load_single_review_report(submission_dir, task.slug)
     gv_ok, gv_det, status, blocking = _check_gate_verdict(rev_text, rev_err, spec)
     er = _check_explore_report_integrity(task, pristine_explore_report, submission_dir, status, blocking)
-    hy_ok, hy_det, findings = _check_id_and_ref_hygiene(task, rev_text, blocking, spec)
+    hy_ok, hy_det, findings, notes = _check_id_and_ref_hygiene(task, rev_text, blocking, spec)
     return _pack_review_report(
         task.task_id,
         (
@@ -526,6 +524,6 @@ def score_review_submission(
             ("gate_verdict", (gv_ok, gv_det)),
             ("id_and_ref_hygiene", (hy_ok, hy_det)),
             ("planted_shortcut_recall", _check_planted_shortcut_recall(task, rev_text, findings, spec)),
-            ("formal_and_report_hygiene", _check_formal_and_report_hygiene(task, rev_text, findings, spec)),
+            ("formal_and_report_hygiene", _check_formal_and_report_hygiene(task, rev_text, findings, notes, spec)),
         ),
     )

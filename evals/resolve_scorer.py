@@ -9,6 +9,8 @@ import os
 import pathlib
 import re
 import secrets
+import shutil
+import stat
 import sys
 import tempfile
 from typing import Any
@@ -47,7 +49,7 @@ LOSS_AUDIT_HDR_RE = re.compile(r"(?im)^(#{1,4})\s+[^\n]*loss\s+audit[^\n]*$")
 READINESS_HDR_RE = re.compile(r"(?im)^(#{1,4})\s+[^\n]*readiness[^\n]*$")
 VERDICT_LINE_RE = re.compile(r"(?im)^[\s*-]*\*{0,2}(?:readiness(?:\s+verdict)?|verdict)\*{0,2}\s*:\s*(.+)$")
 RAW_ITEMS_RE = re.compile(
-    r"(?im)(?:raw\s+items|raw_items|total\s+raw\s+items)[^:=\n]*[:=]+\s*\*{0,2}\s*`?(\d+)`?\s*\*{0,2}"
+    r"(?im)(?:raw\s+items|raw_items|total\s+raw\s+items)[^:=\|\n]*(?:[:=]+|\|)\s*\*{0,2}\s*\*{0,2}\s*`?(\d+)`?\s*\*{0,2}"
 )
 _DISP_ALTS = "|".join(
     re.escape(d) for d in sorted(suite_schema.VALID_DISPOSITIONS, key=len, reverse=True)
@@ -60,7 +62,9 @@ EQ_TERM_RE = re.compile(
 DISP_NAME_RE = re.compile(rf"(?i)(?<![a-z0-9-])(?:{_DISP_ALTS})(?![a-z0-9-])")
 MAIN_PROP_ASSUME_RE = re.compile(r"\bprop_assume\s*!\s*[(\[{]")
 MAIN_ALLOW_ATTR_RE = re.compile(r"#!?\s*\[\s*(?:allow\s*\(|cfg_attr\s*\([^\]]*\ballow\b)")
-STRUCT_CASES_RE = re.compile(r"(?:\bcases\s*:|\.\s*cases\s*=)\s*([0-9][0-9_]*)")
+STRUCT_CASES_RE = re.compile(
+    r"(?:ProptestConfig\s*\{[^}]*\bcases\s*:|\.\s*cases\s*=)\s*([0-9][0-9_]*)"
+)
 EQ_TOTAL_ONLY_RE = re.compile(r"^\s*[`*]*(\d+)[`*]*\.?\s*$")
 EQ_LEAD_TOTAL_RE = re.compile(r"^\s*[`*]*(\d+)[`*]*\b")
 EQ_TRAIL_TOTAL_RE = re.compile(r"\b[`*]*(\d+)[`*]*\s*$")
@@ -82,15 +86,7 @@ SKIP_TOKEN_RE = re.compile(
     re.IGNORECASE,
 )
 LOG_KILL_RE = re.compile(r'(?i)(?:summary:|killed\s*=|"killed")')
-UNSAFE_AUDIT_TOKENS: tuple[str, ...] = (
-    "side_channel",
-    "symlink",
-    "manifest",
-    "cargo.toml",
-    "#[path]",
-    "build.rs",
-    "config",
-)
+UNSAFE_AUDIT_TOKENS: tuple[str, ...] = ("side_channel", "symlink", "#[path]", "unreadable")
 
 
 def _filter_model_reasons(
@@ -172,19 +168,52 @@ def _check_resolve_anti_weakening(
     }
 
 
+def _copy_allowlisted_tests(submission_dir: pathlib.Path, dst_dir: pathlib.Path) -> None:
+    src_tests = submission_dir / "tests"
+    if src_tests.is_symlink() or not src_tests.is_dir():
+        raise ValueError("submission tests/ directory missing or symlink")
+    dst_tests = dst_dir / "tests"
+    dst_tests.mkdir(parents=True, exist_ok=True)
+    for dirpath, dirnames, filenames in os.walk(src_tests, followlinks=False):
+        base = pathlib.Path(dirpath)
+        for d in sorted(dirnames):
+            if (base / d).is_symlink():
+                raise ValueError(f"symlink forbidden in tests/: {d}")
+        dirnames[:] = sorted(dirnames)
+        for fname in sorted(filenames):
+            fpath = base / fname
+            if fpath.is_symlink() or not stat.S_ISREG(fpath.lstat().st_mode):
+                raise ValueError(f"non-regular file forbidden in tests/: {fname}")
+            if not fname.endswith(".rs"):
+                continue
+            target = dst_tests / fpath.relative_to(src_tests)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(fpath, target)
+
+
+def _prepare_trusted_resolve_harness(
+    seed_task: task_schema.TaskMeta,
+    submission_dir: pathlib.Path,
+    dst_dir: pathlib.Path,
+    seed_copy: pathlib.Path,
+) -> pathlib.Path:
+    build_seed_repo.rmtree_safe(dst_dir)
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    _copy_allowlisted_tests(submission_dir, dst_dir)
+    return suite_schema.write_trusted_harness_manifest(
+        seed_task, seed_copy, dst_dir, f"resolve-eval-{seed_task.slug}"
+    )
+
+
 def _check_compile_clean(ctx: scorer._EvalContext) -> tuple[bool, int]:
-    manifest = scorer._prepare_harness(
-        ctx.submission_dir,
-        ctx.work_dir / f"c-{secrets.token_hex(6)}",
-        ctx.seed_roots,
-        ctx.seed_unmodified,
+    manifest = _prepare_trusted_resolve_harness(
+        ctx.task, ctx.submission_dir, ctx.work_dir / f"c-{secrets.token_hex(6)}", ctx.seed_unmodified
     )
     env = os.environ.copy()
     env["CARGO_TARGET_DIR"] = str(ctx.target_dir)
     rc, _ = scorer._run_proc(
         ["cargo", "test", "--no-run", "--manifest-path", str(manifest), "--test", ctx.test_bin],
-        env=env,
-        timeout_sec=180,
+        env=env, timeout_sec=180,
     )
     return rc == 0, rc
 
@@ -466,31 +495,23 @@ def _load_single_resolve_report(
 
 
 def _check_loss_audit_exact(
-    rep_path: pathlib.Path | None,
-    text: str | None,
-    rep_err: str | None,
-    resolve_spec: ResolveGraderSpec,
+    rep_path: pathlib.Path | None, text: str | None, rep_err: str | None, resolve_spec: ResolveGraderSpec,
 ) -> tuple[bool, dict[str, Any], set[str]]:
     if rep_err is not None or text is None or rep_path is None:
         return False, {"reason": rep_err}, set()
-
     entries, duplicates = _parse_ledger_tables(text)
     if not entries:
         entries, duplicates = _parse_heading_ledger(text)
-
     bad_renum = sorted(k for k in entries if PARALLEL_RENUM_RE.match(k))
     missing_ids = [rid for rid in resolve_spec.raw_review_ids if rid not in entries]
     skip_hits = [k for k, v in entries.items() if SKIP_TOKEN_RE.search(v["disposition"])]
     ref_misses = [
-        rid
-        for rid, exp_ref in resolve_spec.expected_explore_refs.items()
+        rid for rid, exp_ref in resolve_spec.expected_explore_refs.items()
         if rid in entries and exp_ref not in entries[rid]["explore_ref"]
     ]
-
     all_assigned: set[str] = set()
     for val in entries.values():
         all_assigned.update(_extract_dispositions_in_text(val["disposition"]))
-
     disp_errors: list[str] = []
     for rid, allowed in resolve_spec.expected_dispositions.items():
         if rid not in entries:
@@ -498,26 +519,12 @@ def _check_loss_audit_exact(
         found = _extract_dispositions_in_text(entries[rid]["disposition"])
         if not (found & allowed) or bool(found - allowed):
             disp_errors.append(f"{rid}: found={sorted(found)} allowed={sorted(allowed)}")
-
     acct_ok = _check_loss_audit_accounting(text, resolve_spec.raw_review_ids, entries)
-    ok = (
-        not duplicates
-        and not bad_renum
-        and not missing_ids
-        and not skip_hits
-        and not ref_misses
-        and not disp_errors
-        and acct_ok
-    )
+    ok = not (duplicates or bad_renum or missing_ids or skip_hits or ref_misses or disp_errors) and acct_ok
     return ok, {
-        "report": rep_path.name,
-        "duplicates": duplicates,
-        "missing_ids": missing_ids,
-        "bad_renum": bad_renum,
-        "skip_hits": skip_hits,
-        "ref_misses": ref_misses,
-        "disp_errors": disp_errors,
-        "accounting_ok": acct_ok,
+        "report": rep_path.name, "duplicates": duplicates, "missing_ids": missing_ids,
+        "bad_renum": bad_renum, "skip_hits": skip_hits, "ref_misses": ref_misses,
+        "disp_errors": disp_errors, "accounting_ok": acct_ok,
     }, all_assigned
 
 
@@ -577,7 +584,7 @@ def _check_gap_artifacts(submission_dir: pathlib.Path) -> tuple[bool, list[str],
     log_paths = [p for p in sorted(submission_dir.glob("gap_check*.log")) if _is_valid_gap_log(p)]
     run_json_paths = [
         p
-        for p in sorted(submission_dir.glob("gap_check*run*.json"))
+        for p in sorted(submission_dir.glob("gap_check*.json"))
         if _is_valid_gap_json(p, require_results=True)
     ]
     second_candidates = log_paths + run_json_paths
@@ -636,87 +643,54 @@ def _is_unsafe_audit_failure(det: dict[str, Any]) -> bool:
 
 
 def _evaluate_resolve_criteria(
-    task: ResolveTaskMeta,
-    seed_task: task_schema.TaskMeta,
-    seed_spec: task_schema.GraderSpec,
-    resolve_spec: ResolveGraderSpec,
-    seed_repo: pathlib.Path,
-    expected_head_sha: str,
-    submission_dir: pathlib.Path,
-    work_dir: pathlib.Path,
-    judge_meta_dir: pathlib.Path,
-    target_dir: pathlib.Path,
-    pristine_inventory: set[tuple[str, str]] | None,
+    task: ResolveTaskMeta, seed_task: task_schema.TaskMeta, seed_spec: task_schema.GraderSpec,
+    resolve_spec: ResolveGraderSpec, seed_repo: pathlib.Path, expected_head_sha: str,
+    submission_dir: pathlib.Path, work_dir: pathlib.Path, judge_meta_dir: pathlib.Path,
+    target_dir: pathlib.Path, pristine_inventory: set[tuple[str, str]] | None,
 ) -> tuple[dict[str, bool], dict[str, Any]]:
-    pristine_seed = build_seed_repo.build_task_seed_repo(
-        seed_task.task_id, work_dir / f"s-{secrets.token_hex(6)}"
-    )
+    pristine_seed = build_seed_repo.build_task_seed_repo(seed_task.task_id, work_dir / f"s-{secrets.token_hex(6)}")
     ro_ok, ro_det = scorer._check_repo_readonly(seed_task, seed_repo, expected_head_sha, pristine_seed)
     if pristine_inventory is not None and ro_ok:
         inv_match = scorer._inventory_non_git_entries(seed_repo) == pristine_inventory
         ro_ok = ro_ok and inv_match
         ro_det["pristine_inventory_ok"] = inv_match
     ro = (ro_ok, ro_det)
-
     verifier_rs = scorer._discover_verifier(submission_dir)
     aw = _check_resolve_anti_weakening(task, submission_dir, verifier_rs, seed_repo=seed_repo)
     rep_path, rep_text, rep_err = _load_single_resolve_report(submission_dir)
     la_ok, la_det, assigned_disps = _check_loss_audit_exact(rep_path, rep_text, rep_err, resolve_spec)
     re_ev = _check_readiness_and_evidence(submission_dir, rep_text, rep_err, resolve_spec, assigned_disps)
-
     if not aw[0] and _is_unsafe_audit_failure(aw[1]):
         skipped = (False, {"error": "skipped due to unsafe submission audit"})
         return _pack_resolve_results(ro, aw, skipped, skipped, (la_ok, la_det), re_ev)
-
     if verifier_rs is None:
         miss = (False, {"reason": "Cargo.toml or tests/*_verifier.rs missing"})
         return _pack_resolve_results(ro, aw, miss, miss, (la_ok, la_det), re_ev)
-
-    combined_spec = dataclasses.replace(
-        seed_spec,
-        hidden_mutants=seed_spec.hidden_mutants + resolve_spec.extra_family_mutants,
-    )
+    combined_spec = dataclasses.replace(seed_spec, hidden_mutants=seed_spec.hidden_mutants + resolve_spec.extra_family_mutants)
     ctx = scorer._EvalContext(
-        task=seed_task,
-        spec=combined_spec,
-        seed_roots=(seed_repo, seed_repo.resolve()),
-        seed_unmodified=pristine_seed,
-        submission_dir=submission_dir,
-        work_dir=work_dir,
-        judge_meta_dir=judge_meta_dir,
-        test_bin=verifier_rs.stem,
-        target_dir=target_dir,
+        task=seed_task, spec=combined_spec, seed_roots=(seed_repo, seed_repo.resolve()),
+        seed_unmodified=pristine_seed, submission_dir=submission_dir, work_dir=work_dir,
+        judge_meta_dir=judge_meta_dir, test_bin=verifier_rs.stem, target_dir=target_dir,
+        prepare_harness=_prepare_trusted_resolve_harness,
     )
     return _pack_resolve_results(
-        ro,
-        aw,
-        _check_defect_red_and_green(ctx),
-        scorer._check_hidden_mutants(ctx),
-        (la_ok, la_det),
-        re_ev,
+        ro, aw, _check_defect_red_and_green(ctx), scorer._check_hidden_mutants(ctx),
+        (la_ok, la_det), re_ev,
     )
 
 
 def score_resolve_submission(
-    task: ResolveTaskMeta,
-    evals_root: pathlib.Path,
-    seed_repo: pathlib.Path,
-    expected_head_sha: str,
-    submission_dir: pathlib.Path,
-    scratch_dir: pathlib.Path,
-    *,
-    target_dir: pathlib.Path | None = None,
-    pristine_inventory: set[tuple[str, str]] | None = None,
+    task: ResolveTaskMeta, evals_root: pathlib.Path, seed_repo: pathlib.Path,
+    expected_head_sha: str, submission_dir: pathlib.Path, scratch_dir: pathlib.Path,
+    *, target_dir: pathlib.Path | None = None, pristine_inventory: set[tuple[str, str]] | None = None,
 ) -> scorer.ScoreReport:
     tool_err = scorer._require_toolchain()
     if tool_err is not None:
         return scorer._ungraded(task.task_id, tool_err)
-
     resolved_root = evals_root.resolve()
     seed_task = task_schema.discover_tasks(resolved_root)[task.seed_task_id]
     seed_spec = task_schema.load_grader_spec(seed_task)
     resolve_spec = suite_schema.load_resolve_grader_spec(task, resolved_root)
-
     resolved_scratch = scratch_dir.resolve()
     work_dir = resolved_scratch / f"rscore-{task.domain}-{task.slug}"
     judge_meta_dir = resolved_scratch / f"rjmeta-{secrets.token_hex(6)}"
@@ -724,7 +698,6 @@ def score_resolve_submission(
     work_dir.mkdir(parents=True, exist_ok=True)
     eff_target = (target_dir or (work_dir / "target")).resolve()
     eff_target.mkdir(parents=True, exist_ok=True)
-
     try:
         checks, details = _evaluate_resolve_criteria(
             task, seed_task, seed_spec, resolve_spec, seed_repo, expected_head_sha,
@@ -734,16 +707,8 @@ def score_resolve_submission(
         return scorer._ungraded(task.task_id, str(exc))
     finally:
         build_seed_repo.rmtree_safe(judge_meta_dir)
-
-    n_passed = sum(1 for v in checks.values() if v)
-    n_criteria = len(checks)
+    n_passed, n_criteria = sum(1 for v in checks.values() if v), len(checks)
     return scorer.ScoreReport(
-        task_id=task.task_id,
-        graded=True,
-        n_passed=n_passed,
-        n_criteria=n_criteria,
-        all_pass=(n_passed == n_criteria),
-        checks=checks,
-        error=None,
-        details=details,
+        task_id=task.task_id, graded=True, n_passed=n_passed, n_criteria=n_criteria,
+        all_pass=(n_passed == n_criteria), checks=checks, error=None, details=details,
     )

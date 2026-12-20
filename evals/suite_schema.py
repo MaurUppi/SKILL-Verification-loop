@@ -269,6 +269,24 @@ def _read_crate_package_meta(crate_dir: pathlib.Path) -> tuple[str, str]:
     return pkg["name"], eff_edition
 
 
+def write_trusted_harness_manifest(
+    seed_task: task_schema.TaskMeta,
+    seed_repo: pathlib.Path,
+    dst_dir: pathlib.Path,
+    pkg_name: str,
+) -> pathlib.Path:
+    crate_dir = (seed_repo / seed_task.repo_crate_rel).resolve()
+    crate_name, edition = _read_crate_package_meta(crate_dir)
+    manifest = dst_dir / "Cargo.toml"
+    manifest.write_text(
+        f'[package]\nname = "{pkg_name}"\nversion = "0.1.0"\nedition = "{edition}"\n\n'
+        f'[dependencies]\n{crate_name} = {{ path = "{crate_dir.as_posix()}" }}\n\n'
+        '[dev-dependencies]\nproptest = "1"\n',
+        encoding="utf-8",
+    )
+    return manifest
+
+
 def _init_eval_workspace(
     task_id: str,
     seed_task_id: str,
@@ -289,14 +307,7 @@ def _init_eval_workspace(
     seed_repo = build_seed_repo.build_task_seed_repo(seed_task_id, resolved_out / "seed_repo")
     head_sha = build_seed_repo._git_stdout(seed_repo, "rev-parse", "HEAD")
 
-    crate_dir = (seed_repo / seed_task.repo_crate_rel).resolve()
-    crate_name, edition = _read_crate_package_meta(crate_dir)
-    (resolved_out / "Cargo.toml").write_text(
-        f'[package]\nname = "{pkg_prefix}-{slug}"\nversion = "0.1.0"\nedition = "{edition}"\n\n'
-        f'[dependencies]\n{crate_name} = {{ path = "{crate_dir.as_posix()}" }}\n\n'
-        '[dev-dependencies]\nproptest = "1"\n',
-        encoding="utf-8",
-    )
+    write_trusted_harness_manifest(seed_task, seed_repo, resolved_out, f"{pkg_prefix}-{slug}")
     spot = slug.replace("-", "_")
     return seed_task, seed_repo, head_sha, resolved_out / "tests" / f"{spot}_verifier.rs"
 
@@ -595,7 +606,7 @@ def _write_staged_gap_check(
         "test_bin": f"{spot}_verifier",
         "test_filters": [],
         "expected_tests": [],
-        "allow_uncovered": True,
+        "allow_uncovered": task.variant != "clean",
         "crate_unit_tests": list(seed_spec.crate_unit_tests),
         "regression_files": [f"tests/{spot}_verifier.proptest-regressions"],
         "checkpoint_regex": r"([A-Z]+[0-9]+[a-z]?\[[^\]]+\])",

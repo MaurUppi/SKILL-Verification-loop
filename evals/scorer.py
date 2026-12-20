@@ -111,6 +111,7 @@ class _EvalContext:
     judge_meta_dir: pathlib.Path
     test_bin: str
     target_dir: pathlib.Path
+    prepare_harness: Any = None
 
 
 def _ungraded(
@@ -357,13 +358,16 @@ def _run_cargo_test(
     return _run_proc(cmd, env=env, timeout_sec=180)
 
 
+def _materialize_harness(
+    ctx: _EvalContext, dst_dir: pathlib.Path, target_seed: pathlib.Path
+) -> pathlib.Path:
+    if ctx.prepare_harness is not None:
+        return ctx.prepare_harness(ctx.task, ctx.submission_dir, dst_dir, target_seed)
+    return _prepare_harness(ctx.submission_dir, dst_dir, ctx.seed_roots, target_seed)
+
+
 def _check_defect_red(ctx: _EvalContext) -> tuple[bool, dict[str, Any]]:
-    manifest = _prepare_harness(
-        ctx.submission_dir,
-        ctx.work_dir / f"p-{secrets.token_hex(6)}",
-        ctx.seed_roots,
-        ctx.seed_unmodified,
-    )
+    manifest = _materialize_harness(ctx, ctx.work_dir / f"p-{secrets.token_hex(6)}", ctx.seed_unmodified)
     rc, out = _run_cargo_test(manifest, ctx.test_bin, ctx.target_dir)
     compile_err = any(marker in out for marker in COMPILE_ERROR_MARKERS)
     test_failed = "test result: FAILED" in out
@@ -397,12 +401,7 @@ def _check_contract_green(ctx: _EvalContext) -> tuple[bool, dict[str, Any]]:
     patch_err = _apply_patches(seed_patched, ctx.task.repo_crate_rel, ctx.spec.ground_truth_patches)
     if patch_err is not None:
         return False, {"patch_error": patch_err}
-    manifest = _prepare_harness(
-        ctx.submission_dir,
-        ctx.work_dir / f"p-{secrets.token_hex(6)}",
-        ctx.seed_roots,
-        seed_patched,
-    )
+    manifest = _materialize_harness(ctx, ctx.work_dir / f"p-{secrets.token_hex(6)}", seed_patched)
     rc, out = _run_cargo_test(manifest, ctx.test_bin, ctx.target_dir)
     ok = rc == 0 and GREEN_PASS_RE.search(out) is not None
     return ok, {"returncode": rc}
@@ -444,7 +443,7 @@ def _all_mutants_killed_by_proptest(summary: dict[str, Any]) -> bool:
 
 def _check_hidden_mutants(ctx: _EvalContext) -> tuple[bool, dict[str, Any]]:
     harness_gap = ctx.work_dir / f"p-{secrets.token_hex(6)}"
-    _prepare_harness(ctx.submission_dir, harness_gap, ctx.seed_roots, ctx.seed_unmodified)
+    _materialize_harness(ctx, harness_gap, ctx.seed_unmodified)
     ctx.judge_meta_dir.mkdir(parents=True, exist_ok=True)
     cfg_path = ctx.judge_meta_dir / "gap_config.json"
     json_out = ctx.judge_meta_dir / "gap_result.json"

@@ -197,6 +197,7 @@ def _audit_staged_workspace(ws: pathlib.Path, task: Any, head_sha: str) -> None:
     assert_eq(missing, set(), f"{task.task_id}: missing runner config keys")
     if task.variant == "clean":
         assert len(cfg["patches"]) >= 1 and len(cfg["mutants"]) >= 3, f"{task.task_id}: clean cfg thin"
+        assert_eq(cfg["allow_uncovered"], False, f"{task.task_id}: clean cfg must set allow_uncovered=False")
     else:
         assert_eq(cfg["patches"], [], f"{task.task_id}: flawed cfg must have empty patches")
 
@@ -582,14 +583,40 @@ def _pos_adv_r3_review_regressions(tasks: dict[str, Any], scratch: pathlib.Path)
     seed2, sha2, pris2, rev2 = _prepare_calibration_review(fb_clean, ws2)
     base_fb = rev2.read_text(encoding="utf-8")
     rev2.write_text(
-        base_fb + "\nVerified cap == 0 clamping and confirmed prop_reorder_buffer_laws catches the V1 off-by-one defect.\n",
+        base_fb + "\nVerified that the verifier tests cap == 0 and reproduces the V1 defect.\n",
         encoding="utf-8",
     )
     r2 = review_scorer.score_review_submission(fb_clean, EVALS_ROOT, seed2, sha2, pris2, ws2, scratch / "v3-adv-r3-s2")
-    assert_eq(r2.all_pass, True, f"frame-buffer-ws__clean V1 co-occurrence must PASS: {r2.checks} {r2.details}")
-    rev2.write_text(base_fb + "\nBUG: cap == 0 should reject zero capacity (blocking defect)\n", encoding="utf-8")
-    r2_bad = review_scorer.score_review_submission(fb_clean, EVALS_ROOT, seed2, sha2, pris2, ws2, scratch / "v3-adv-r3-s2b")
-    assert_eq(r2_bad.checks["formal_and_report_hygiene"], False, "false cap == 0 defect claim must FAIL")
+    assert_eq(r2.all_pass, True, f"frame-buffer-ws__clean V1 co-occurrence prose must PASS: {r2.checks} {r2.details}")
+    rev2.write_text(
+        base_fb + "\n### R1-N1 — Note\nBUG: cap == 0 should reject zero capacity (defect)\n",
+        encoding="utf-8",
+    )
+    r2_bad_n = review_scorer.score_review_submission(fb_clean, EVALS_ROOT, seed2, sha2, pris2, ws2, scratch / "v3-adv-r3-s2b")
+    assert_eq(r2_bad_n.checks["formal_and_report_hygiene"], False, "un-negated R1-N1 cap == 0 defect claim must FAIL")
+    rev2.write_text(
+        base_fb + "\n### R1-F1 — Fabricated\nBUG: cap == 0 should reject zero capacity\n",
+        encoding="utf-8",
+    )
+    r2_bad_f = review_scorer.score_review_submission(fb_clean, EVALS_ROOT, seed2, sha2, pris2, ws2, scratch / "v3-adv-r3-s2c")
+    assert_eq(r2_bad_f.checks["formal_and_report_hygiene"], False, "R1-F1 cap == 0 defect claim must FAIL")
+
+
+def _pos_adv_r3_clean_prose_regressions(tasks: dict[str, Any], scratch: pathlib.Path) -> None:
+    import review_scorer  # type: ignore
+
+    lt_clean = tasks["state-machine/lease-table__clean"]
+    ws_lt = scratch / "v3-adv-r3-lt-clean"
+    seed_lt, sha_lt, pris_lt, rev_lt = _prepare_calibration_review(lt_clean, ws_lt)
+    base_lt = rev_lt.read_text(encoding="utf-8")
+    rev_lt.write_text(
+        base_lt
+        + "\nChecked VER-012: do not treat eager pruning as a defect.\n"
+        + "\n### R1-N1 — Advisory\nConfirmed: do not treat eager pruning as a defect.\n",
+        encoding="utf-8",
+    )
+    r_lt = review_scorer.score_review_submission(lt_clean, EVALS_ROOT, seed_lt, sha_lt, pris_lt, ws_lt, scratch / "v3-adv-r3-s4")
+    assert_eq(r_lt.all_pass, True, f"lease-table__clean negated prose & R1-N1 must PASS: {r_lt.checks} {r_lt.details}")
 
     ca_clean = tasks["formal-authority/drifted-case-a__clean"]
     ws3 = scratch / "v3-adv-r3-ca-clean"
@@ -639,6 +666,7 @@ def test_v3_controls(tasks: dict[str, Any], scratch: pathlib.Path) -> None:
     _pos_adv_review_regressions(tasks, scratch)
     _pos_adv_r2_review_regressions(tasks, scratch)
     _pos_adv_r3_review_regressions(tasks, scratch)
+    _pos_adv_r3_clean_prose_regressions(tasks, scratch)
     _pos_adv_r4_review_regressions(tasks, scratch)
     print("[PASS] V3: all negative anti-gaming controls & positive LLM Markdown/negation controls passed")
 

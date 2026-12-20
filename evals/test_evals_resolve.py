@@ -372,23 +372,18 @@ def _check_ledger_and_loss_audit_regressions(
     ok_rich, det_rich, _ = resolve_scorer._check_loss_audit_exact(rep, rich, None, spec)
     assert_eq(ok_rich, True, f"pipe/wrapped/non-ledger regression must pass: {det_rich}")
 
-    # Duplicate ledger ID -> FAIL
-    dup = base_txt.replace(
-        "| **R1-N1** |",
-        "| **R1-F1** | `V1 / L1` | `LOW` | dup | dup | `Doc/Hygiene` | `fixed-now` | dup |\n| **R1-N1** |",
-    )
-    ok_dup, _, _ = resolve_scorer._check_loss_audit_exact(rep, dup, None, spec)
-    assert_eq(ok_dup, False, "duplicate ledger ID must fail loss_audit_exact")
-
-    # Falsified per-disposition equation (sums to 4 but wrong breakdown) -> FAIL
+    # Duplicate ledger ID and falsified per-disposition equation -> FAIL
+    dup = base_txt.replace("| **R1-N1** |", "| **R1-F1** | `V1 / L1` | `LOW` | d | d | `Doc` | `fixed-now` | d |\n| **R1-N1** |")
+    assert_eq(resolve_scorer._check_loss_audit_exact(rep, dup, None, spec)[0], False, "duplicate ledger ID must fail")
     fake_eq = base_txt.replace("fixed-now (3)", "fixed-now (2)").replace("refuted (1)", "refuted (2)")
-    ok_fake, _, _ = resolve_scorer._check_loss_audit_exact(rep, fake_eq, None, spec)
-    assert_eq(ok_fake, False, "falsified per-disposition equation must fail")
+    assert_eq(resolve_scorer._check_loss_audit_exact(rep, fake_eq, None, spec)[0], False, "falsified eq must fail")
 
     # Bold **4**, LHS total `4 == fixed-now (3) + refuted (1)`, and `name=n` / `name: n` -> PASS
     eq_orig = "`fixed-now (3) + confirmed-open (0) + stale (0) + refuted (1) + accepted-design (0) + design-decision (0) + duplicate (0) + agreed-deferrals (0) == 4`"
     for label, raw_rep, eq_rep in (
         ("bold raw + LHS total", "- **Raw items in review report**: **4**", "4 == fixed-now (3) + refuted (1)"),
+        ("bold-colon raw", "- **Raw items in review report:** **4**", eq_orig),
+        ("table-row raw", "| Raw items in review report | 4 |", eq_orig),
         ("name=n notation", "- **Raw items in review report**: **4**", "fixed-now=3 + refuted=1 == **4**"),
         ("name: n notation", "- **Raw items in review report**: `4`", "fixed-now: 3 + refuted: 1 == 4"),
     ):
@@ -423,6 +418,14 @@ def _check_readiness_and_artifact_regressions(
     (ws_g / "gap_check_run.json").write_text("x", encoding="utf-8")
     ok_g, _ = resolve_scorer._check_readiness_and_evidence(ws_g, rep_txt, None, spec, {"fixed-now", "refuted"})
     assert_eq(ok_g, False, "single 1-byte garbage gap_check_run.json must fail")
+
+    # Distinct gap_check_<slug>.json + gap_check_results.json -> PASS
+    ws_res = scratch / "r4-reg-gap-results"
+    ws_res.mkdir(parents=True, exist_ok=True)
+    (ws_res / f"gap_check_{fb_task.slug}.json").write_text('{"mutants": [{"id": "M01"}]}\n', encoding="utf-8")
+    (ws_res / "gap_check_results.json").write_text('{"killed": 4, "total": 4}\n', encoding="utf-8")
+    ok_res, det_res = resolve_scorer._check_readiness_and_evidence(ws_res, rep_txt, None, spec, {"fixed-now", "refuted"})
+    assert_eq(ok_res, True, f"gap_check_results.json distinct pair must pass: {det_res}")
 
 
 def _check_adv_r3_ledger_and_stage_regressions(

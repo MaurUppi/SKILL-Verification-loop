@@ -23,7 +23,7 @@ This directory provides a zero-external-dependency evaluation suite for `SKILL-V
 
 - `evals/task_schema.py` & `evals/suite_schema.py` — strict task discovery (`evals/tasks/`, `evals/suites/resolve/`, `evals/suites/review/`), judge-only grader spec loading, and isolated workspace materializers.
 - `evals/isolation.py` — deterministic `inputs_fingerprint`, `assert_no_leak_paths`, and `assert_no_grader_verdicts` guards.
-- `evals/scorer.py`, `evals/resolve_scorer.py`, `evals/review_scorer.py` — objective 6-criterion scorers; each returns `graded=False` (`score() -> None`) when the required toolchain is unavailable.
+- `evals/scorer.py`, `evals/resolve_scorer.py`, `evals/review_scorer.py` — objective 6-criterion scorers; each returns `graded=False` (`score() -> None`) when the required toolchain is unavailable. `resolve_scorer.py` evaluates verifiers inside a grader-generated allowlisted Cargo harness (`tests/*.rs` only), and `rust_audit.py` serves as an LLM harness-integrity guard rather than an OS container sandbox.
 - `evals/build_seed_repo.py` — deterministic 3-commit git materializer (`--task <domain>/<slug> --out <dir>`).
 - `evals/split_tasks.py` — deterministic stratified splitter supporting `--suite explore|resolve|review` (pair-grouped for `review`, rejecting any split where a `pair_id` crosses `train`/`test`; refuses overwrite).
 - `evals/harness2_adapter.py` — zero-dependency structural match for `harness2.core.spec.BenchmarkAdapter` supporting `VerificationLoopAdapter(..., suite="explore"|"resolve"|"review")` (`validate_tree()` enforces editable-surface allowlist and `validate_skill_pack.py`).
