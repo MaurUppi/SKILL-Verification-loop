@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic stratified train/test splitter for Evals v2."""
+"""Deterministic stratified train/test splitter for Evals v2/v3."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import json
 import pathlib
 import random
 import sys
+from types import MappingProxyType
 from typing import Any
 
 sys.dont_write_bytecode = True
@@ -20,11 +21,13 @@ import suite_schema  # noqa: E402
 import task_schema  # noqa: E402
 
 BENCHMARK_NAME = "skill-verification-loop-v2"
-SUITE_BENCHMARK_NAMES: dict[str, str] = {
-    "explore": BENCHMARK_NAME,
-    "resolve": "skill-verification-loop-v3-resolve",
-    "review": "skill-verification-loop-v3-review",
-}
+SUITE_BENCHMARK_NAMES = MappingProxyType(
+    {
+        "explore": BENCHMARK_NAME,
+        "resolve": "skill-verification-loop-v3-resolve",
+        "review": "skill-verification-loop-v3-review",
+    }
+)
 VALID_SUITES = frozenset(SUITE_BENCHMARK_NAMES.keys())
 VALID_SPLITS = frozenset({"all", "train", "test"})
 
@@ -125,13 +128,33 @@ def _load_validated_split(
 def _assert_no_review_pair_split(
     tasks: dict[str, Any], train_ids: list[str], test_ids: list[str]
 ) -> None:
-    train_pairs = {tasks[tid].pair_id for tid in train_ids}
-    test_pairs = {tasks[tid].pair_id for tid in test_ids}
+    members_by_pair: dict[str, set[str]] = {}
+    for tid, meta in tasks.items():
+        pid = getattr(meta, "pair_id", None)
+        if not isinstance(pid, str) or not pid.strip():
+            raise ValueError(f"review task {tid!r} missing non-empty pair_id")
+        members_by_pair.setdefault(pid, set()).add(tid)
+
+    train_set = set(train_ids)
+    test_set = set(test_ids)
+    train_pairs = {tasks[tid].pair_id for tid in train_set}
+    test_pairs = {tasks[tid].pair_id for tid in test_set}
     pair_overlap = sorted(train_pairs & test_pairs)
     if pair_overlap:
         raise ValueError(
             f"split file splits review pair_id(s) across train and test: {pair_overlap}"
         )
+    for label, chosen_set, chosen_pairs in (
+        ("train", train_set, train_pairs),
+        ("test", test_set, test_pairs),
+    ):
+        incomplete = sorted(
+            pid for pid in chosen_pairs if not members_by_pair[pid].issubset(chosen_set)
+        )
+        if incomplete:
+            raise ValueError(
+                f"split file '{label}' has incomplete review pair_id(s): {incomplete}"
+            )
 
 
 def select_split(
@@ -144,31 +167,31 @@ def select_split(
     benchmark_name = _require_suite(suite)
     if split not in VALID_SPLITS:
         raise ValueError(f"invalid split {split!r}; expected one of {sorted(VALID_SPLITS)}")
-    if split == "all":
-        if split_file is not None:
-            train_ids, test_ids = _load_validated_split(
-                split_file, set(tasks.keys()), benchmark_name=benchmark_name
-            )
-            if suite == "review":
-                _assert_no_review_pair_split(tasks, train_ids, test_ids)
-        return dict(sorted(tasks.items()))
-    if split_file is None:
+    if split != "all" and split_file is None:
         raise ValueError(f"split {split!r} requires a split_file path")
-    train_ids, test_ids = _load_validated_split(
-        split_file, set(tasks.keys()), benchmark_name=benchmark_name
-    )
-    if suite == "review":
-        _assert_no_review_pair_split(tasks, train_ids, test_ids)
+    train_ids: list[str] = []
+    test_ids: list[str] = []
+    if split_file is not None:
+        train_ids, test_ids = _load_validated_split(
+            split_file, set(tasks.keys()), benchmark_name=benchmark_name
+        )
+        if suite == "review":
+            _assert_no_review_pair_split(tasks, train_ids, test_ids)
+    if split == "all":
+        return dict(sorted(tasks.items()))
     chosen = train_ids if split == "train" else test_ids
     return {tid: tasks[tid] for tid in chosen}
 
 
-def _discover_suite_tasks(suite: str) -> dict[str, Any]:
+def discover_suite_tasks(
+    suite: str, evals_root: pathlib.Path = EVALS_ROOT
+) -> dict[str, Any]:
+    _require_suite(suite)
     if suite == "explore":
-        return task_schema.discover_tasks(EVALS_ROOT)
+        return task_schema.discover_tasks(evals_root)
     if suite == "resolve":
-        return suite_schema.discover_resolve_tasks(EVALS_ROOT)
-    return suite_schema.discover_review_tasks(EVALS_ROOT)
+        return suite_schema.discover_resolve_tasks(evals_root)
+    return suite_schema.discover_review_tasks(evals_root)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -177,7 +200,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--suite",
-        choices=("explore", "resolve", "review"),
+        choices=tuple(SUITE_BENCHMARK_NAMES),
         default="explore",
         help="Evaluation suite to split (default: explore).",
     )
@@ -196,7 +219,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    tasks = _discover_suite_tasks(args.suite)
+    tasks = discover_suite_tasks(args.suite)
     payload = compute_stratified_split(
         tasks, seed=args.seed, train_fraction=args.train_fraction, suite=args.suite
     )

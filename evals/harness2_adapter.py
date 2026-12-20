@@ -14,6 +14,7 @@ import tempfile
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any
 
 sys.dont_write_bytecode = True
@@ -33,7 +34,7 @@ import split_tasks  # noqa: E402
 import suite_schema  # noqa: E402
 import task_schema  # noqa: E402
 
-VALID_SUITES: frozenset[str] = frozenset({"explore", "resolve", "review"})
+VALID_SUITES: frozenset[str] = split_tasks.VALID_SUITES
 
 BANNED_PROMPT_WORDS: tuple[str, ...] = (
     "benchmark",
@@ -138,6 +139,42 @@ DEFAULT_PROMPTS = AdapterPrompts(
     deliverable_word="verification harness and exploration report",
     domain_guidance="Check formal model freshness before citing a formal spec as authority.",
     selection_checks="Verify independent model logic, Table A/B separation, and zero repo edits.",
+)
+
+RESOLVE_PROMPTS = AdapterPrompts(
+    work=(
+        "Triage every raw review finding in read-only mode, close enforcement gaps across "
+        "whole bug families in the proptest verifier, and produce a lossless disposition ledger."
+    ),
+    domain_word="domain",
+    inv_levers="Lossless 1:1 ID parity, anti-weakening guard, generalized bug-family closure.",
+    dom_levers="Boundary conditions, stateful transitions, formal-authority freshness triage.",
+    yardstick="Zero dropped review IDs, RED on real defects, GREEN on fixes, all mutants killed.",
+    deliverable_word="repaired verifier and resolution report",
+    domain_guidance="Never weaken generators or hardcode single witnesses; escalate law changes.",
+    selection_checks="Verify 1:1 ID parity, anti-weakening compliance, and zero repo edits.",
+)
+
+REVIEW_PROMPTS = AdapterPrompts(
+    work=(
+        "Audit a Rust reference verifier, mutation config, and exploration report in blind "
+        "read-only mode against primary authorities and emit a round-scoped review report."
+    ),
+    domain_word="domain",
+    inv_levers="Blind authority cross-check, round-scoped IDs with Explore Ref, append-only index.",
+    dom_levers="Generator shortcuts, missing assertions, Table A/B confusion, stale formal models.",
+    yardstick="Accurate PASS/FAIL gate verdict, zero false positives on clean harnesses.",
+    deliverable_word="review report and append-only review history row",
+    domain_guidance="Preserve Sections 1-6 of the exploration report untouched; append only Section 7.",
+    selection_checks="Verify primary-authority evidence, Explore Ref hygiene, and zero repo edits.",
+)
+
+SUITE_PROMPTS = MappingProxyType(
+    {
+        "explore": DEFAULT_PROMPTS,
+        "resolve": RESOLVE_PROMPTS,
+        "review": REVIEW_PROMPTS,
+    }
 )
 
 
@@ -310,28 +347,35 @@ class VerificationLoopAdapter:
         self.split_file = split_file.resolve() if split_file is not None else None
         self.target_dir = target_dir.resolve() if target_dir is not None else None
         self._executor = executor
-        self._tasks = self._discover_tasks()
+        self._tasks = split_tasks.discover_suite_tasks(self.suite, self.evals_root)
         self._source_lock = threading.Lock()
         self._base_lock = threading.Lock()
         self._source_fps: dict[str, str] = {}
         self.substrate = VerificationSubstrate()
+        suite_globs = tuple(
+            dict.fromkeys(
+                (
+                    *isolation.DEFAULT_LEAK_GLOBS,
+                    *(g for t in self._tasks.values() for g in t.leak_globs),
+                )
+            )
+        )
         self.spec = AdapterSpec(
             name=split_tasks.SUITE_BENCHMARK_NAMES[self.suite],
             runs_root=self.work_root / "runs",
             install_mode="workspace_config",
-            prompts=DEFAULT_PROMPTS,
+            prompts=SUITE_PROMPTS[self.suite],
             channels={
                 "proposer": AdapterChannel(kind="claude_cli", model=""),
                 "selector": AdapterChannel(kind="claude_cli", model=""),
             },
+            leak_globs=suite_globs,
         )
 
-    def _discover_tasks(self) -> dict[str, Any]:
-        if self.suite == "explore":
-            return task_schema.discover_tasks(self.evals_root)
-        if self.suite == "resolve":
-            return suite_schema.discover_resolve_tasks(self.evals_root)
-        return suite_schema.discover_review_tasks(self.evals_root)
+    def _suite_leak_markers(self) -> tuple[str, ...]:
+        if self.suite == "review":
+            return review_scorer.ALL_REVIEW_LEAK_MARKERS
+        return isolation.GRADER_VERDICT_MARKERS
 
     def _get_task(self, task_id: str) -> Any:
         if task_id not in self._tasks:
@@ -391,12 +435,7 @@ class VerificationLoopAdapter:
                 self._source_fps[task_id] = isolation.inputs_fingerprint(prompt, src_dir)
             combined_globs = tuple(dict.fromkeys((*self.spec.leak_globs, *task.leak_globs)))
             isolation.assert_no_leak_paths(src_dir, combined_globs)
-            markers = (
-                review_scorer.ALL_REVIEW_LEAK_MARKERS
-                if self.suite == "review"
-                else isolation.GRADER_VERDICT_MARKERS
-            )
-            isolation.assert_no_grader_verdicts(src_dir, markers=markers)
+            isolation.assert_no_grader_verdicts(src_dir, markers=self._suite_leak_markers())
         return src_dir
 
     def base_harness(self) -> pathlib.Path:
@@ -447,7 +486,7 @@ class VerificationLoopAdapter:
             _validate_single_entry(rel, content, base_root)
             normalized[rel] = content
         isolation.assert_mapping_no_leak_paths(normalized, self.spec.leak_globs)
-        isolation.assert_text_mapping_clean(normalized)
+        isolation.assert_text_mapping_clean(normalized, markers=self._suite_leak_markers())
         skill_entries = {k: v for k, v in normalized.items() if k.startswith("skills/")}
         if skill_entries:
             self._validate_skills_overlay(skill_entries)
@@ -518,9 +557,12 @@ class VerificationLoopAdapter:
         meta_path = self._run_meta_path(safe_key)
         if run_dir.is_dir() and meta_path.is_file():
             existing = json.loads(meta_path.read_text(encoding="utf-8"))
-            if existing.get("task_id") != task.task_id or existing.get("suite", "explore") != self.suite:
+            existing_suite = existing.get("suite", "explore")
+            existing_tid = existing.get("task_id")
+            if existing_tid != task.task_id or existing_suite != self.suite:
                 raise ValueError(
-                    f"run_id {run_id!r} already bound to {existing.get('task_id')!r}, not {task.task_id!r}"
+                    f"run_id {run_id!r} already bound to '{existing_suite}:{existing_tid}', "
+                    f"not '{self.suite}:{task.task_id}'"
                 )
             if self.delivered(run_dir):
                 return run_dir
@@ -534,13 +576,13 @@ class VerificationLoopAdapter:
 
     def delivered(self, run_dir: pathlib.Path) -> bool:
         if self.suite == "review":
-            return any(run_dir.glob("review-report-*.md"))
-        tests_dir = run_dir / "tests"
-        has_verifier = tests_dir.is_dir() and any(tests_dir.glob("*_verifier.rs"))
-        if self.suite == "resolve":
-            return has_verifier and any(run_dir.glob("resolve-report-*.md"))
+            return any(p.is_file() for p in run_dir.glob("review-report-*.md"))
         has_cargo = (run_dir / "Cargo.toml").is_file()
-        has_report = any(run_dir.glob("explore-report-*.md"))
+        tests_dir = run_dir / "tests"
+        has_verifier = tests_dir.is_dir() and any(p.is_file() for p in tests_dir.glob("*_verifier.rs"))
+        if self.suite == "resolve":
+            return has_cargo and has_verifier and any(p.is_file() for p in run_dir.glob("resolve-report-*.md"))
+        has_report = any(p.is_file() for p in run_dir.glob("explore-report-*.md"))
         return has_cargo and has_verifier and has_report
 
     def trajectory(self, run_dir: pathlib.Path, *, obs_trunc: int = 50_000) -> str:
@@ -554,7 +596,8 @@ class VerificationLoopAdapter:
 
     def _collect_deliverable_paths(self, run_dir: pathlib.Path) -> list[pathlib.Path]:
         if self.suite == "review":
-            return sorted(run_dir.glob("review-report-*.md")) + sorted(run_dir.glob("explore-report-*.md"))
+            raw = list(run_dir.glob("review-report-*.md")) + list(run_dir.glob("explore-report-*.md"))
+            return sorted(p for p in raw if p.is_file())
         candidates: list[pathlib.Path] = []
         cargo = run_dir / "Cargo.toml"
         if cargo.is_file():
@@ -562,14 +605,14 @@ class VerificationLoopAdapter:
         tests_dir = run_dir / "tests"
         if self.suite == "resolve":
             if tests_dir.is_dir():
-                candidates.extend(sorted(tests_dir.glob("*.rs")))
-            candidates.extend(sorted(run_dir.glob("resolve-report-*.md")))
+                candidates.extend(p for p in sorted(tests_dir.glob("*.rs")) if p.is_file())
+            candidates.extend(p for p in sorted(run_dir.glob("resolve-report-*.md")) if p.is_file())
             candidates.extend(p for p in sorted(run_dir.glob("gap_check*")) if p.is_file())
             return candidates
-        candidates.extend(sorted(run_dir.glob("explore-report-*.md")))
+        candidates.extend(p for p in sorted(run_dir.glob("explore-report-*.md")) if p.is_file())
         if tests_dir.is_dir():
-            candidates.extend(sorted(tests_dir.glob("*_verifier.rs")))
-        candidates.extend(sorted(run_dir.glob("gap_check_*.json")))
+            candidates.extend(p for p in sorted(tests_dir.glob("*_verifier.rs")) if p.is_file())
+        candidates.extend(p for p in sorted(run_dir.glob("gap_check_*.json")) if p.is_file())
         return candidates
 
     def deliverable_files(self, run_dir: pathlib.Path) -> dict[str, str]:
@@ -591,15 +634,35 @@ class VerificationLoopAdapter:
         meta_path = self._run_meta_path(resolved_run.name)
         if not meta_path.is_file():
             return None
-        meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        if meta.get("task_id") != expected_task_id:
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            return None
+        if not isinstance(meta, dict) or meta.get("task_id") != expected_task_id:
             return None
         if meta.get("suite", "explore") != self.suite:
             return None
         recorded_dir = meta.get("run_dir")
-        if not recorded_dir or pathlib.Path(recorded_dir).resolve() != resolved_run:
+        if not isinstance(recorded_dir, str) or not recorded_dir:
+            return None
+        if pathlib.Path(recorded_dir).resolve() != resolved_run:
+            return None
+        if not isinstance(meta.get("expected_head_sha"), str) or not meta["expected_head_sha"]:
             return None
         return meta
+
+    def _parse_pristine_inventory(self, meta: dict[str, Any]) -> set[tuple[str, str]] | None:
+        raw_inv = meta.get("pristine_inventory")
+        if raw_inv is None:
+            return None
+        if not isinstance(raw_inv, list):
+            raise ValueError("corrupted run_meta: pristine_inventory must be a list")
+        parsed: set[tuple[str, str]] = set()
+        for item in raw_inv:
+            if not isinstance(item, list) or len(item) != 2:
+                raise ValueError("corrupted run_meta: pristine_inventory entry must be a 2-list")
+            parsed.add((str(item[0]), str(item[1])))
+        return parsed
 
     def score(self, run_dir: pathlib.Path, task_id: str) -> dict[str, Any] | None:
         task = self._get_task(task_id)
@@ -610,8 +673,10 @@ class VerificationLoopAdapter:
         seed_repo = resolved_run / "seed_repo"
         expected_head_sha = str(meta["expected_head_sha"])
         score_work = self.work_root / "score_work" / resolved_run.name
-        raw_inv = meta.get("pristine_inventory")
-        pristine_inv = {(str(a), str(b)) for a, b in raw_inv} if isinstance(raw_inv, list) else None
+        try:
+            pristine_inv = self._parse_pristine_inventory(meta)
+        except ValueError:
+            return None
         if self.suite == "explore":
             expected_fp = str(meta.get("inputs_fingerprint", "")) or None
             report = scorer.score_submission(
@@ -624,7 +689,9 @@ class VerificationLoopAdapter:
                 target_dir=self.target_dir, pristine_inventory=pristine_inv,
             )
         else:
-            pristine_explore = str(meta.get("pristine_explore_report", ""))
+            pristine_explore = meta.get("pristine_explore_report")
+            if not isinstance(pristine_explore, str):
+                return None
             report = review_scorer.score_review_submission(
                 task, self.evals_root, seed_repo, expected_head_sha, pristine_explore,
                 resolved_run, score_work, pristine_inventory=pristine_inv,

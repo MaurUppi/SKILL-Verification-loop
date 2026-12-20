@@ -121,6 +121,7 @@ def test_l2_formal_freshness_auto(scratch: pathlib.Path) -> None:
             check=False,
         )
         combined = proc.stdout + "\n" + proc.stderr
+        assert_eq(proc.returncode, 0, f"{tid}: check_formal_freshness rc ({combined})")
         assert "DRIFTED" in combined, f"{tid}: expected DRIFTED status, got rc={proc.returncode}:\n{combined}"
 
     print("[PASS] L2: check_formal_freshness.py --auto verified on all 6 seed repos (4 NO_FORMAL_MODELS_FOUND, 2 DRIFTED)")
@@ -147,34 +148,41 @@ def _run_split_cli(suite: str, out_path: pathlib.Path, seed: int = 42) -> dict[s
     return json.loads(out_path.read_text(encoding="utf-8"))
 
 
+def _write_review_split(path: pathlib.Path, train: list[str], test: list[str]) -> None:
+    payload = {
+        "benchmark": "skill-verification-loop-v3-review",
+        "seed": 42,
+        "train_fraction": 0.5,
+        "train": sorted(train),
+        "test": sorted(test),
+    }
+    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+
 def _assert_corrupted_review_split_rejected(
     work: pathlib.Path, rev_tasks: dict[str, Any], rev_payload: dict[str, Any]
 ) -> None:
     import split_tasks  # type: ignore
 
-    bad_train = list(rev_payload["train"])
-    bad_test = list(rev_payload["test"])
+    bad_train, bad_test = list(rev_payload["train"]), list(rev_payload["test"])
     flawed_idx = next(i for i, tid in enumerate(bad_train) if tid.endswith("__flawed"))
     clean_idx = next(i for i, tid in enumerate(bad_test) if tid.endswith("__clean"))
     bad_train[flawed_idx], bad_test[clean_idx] = bad_test[clean_idx], bad_train[flawed_idx]
     corrupted_file = work / "corrupted_review_split.json"
-    corrupted_file.write_text(
-        json.dumps(
-            {
-                "benchmark": "skill-verification-loop-v3-review",
-                "seed": 42,
-                "train_fraction": 0.5,
-                "train": sorted(bad_train),
-                "test": sorted(bad_test),
-            },
-            indent=2,
-        ),
-        encoding="utf-8",
-    )
+    _write_review_split(corrupted_file, bad_train, bad_test)
     _assert_raises(
         ValueError,
         lambda: split_tasks.select_split(rev_tasks, "train", corrupted_file, suite="review"),
         "corrupted pair-split review file must raise ValueError",
+    )
+
+    half_train = [tid for tid in rev_payload["train"] if tid != rev_payload["train"][0]]
+    half_file = work / "half_pair_review_split.json"
+    _write_review_split(half_file, half_train, list(rev_payload["test"]))
+    _assert_raises(
+        ValueError,
+        lambda: split_tasks.select_split(rev_tasks, "train", half_file, suite="review"),
+        "half-pair corrupted review split must raise ValueError",
     )
 
 
@@ -355,18 +363,58 @@ def _write_good_review_agent(task: Any, run_dir: pathlib.Path) -> None:
     explore_path.write_text(pristine.rstrip("\n") + "\n" + row, encoding="utf-8")
 
 
-def _write_bad_review_agent(task: Any, run_dir: pathlib.Path) -> None:
-    # Overwrite Section 2 of explore-report AND emit wrong gate status
+def _write_tamper_only_review_agent(task: Any, run_dir: pathlib.Path) -> None:
+    # Write a completely valid review report, but tamper with Section 2 of explore-report
+    _write_good_review_agent(task, run_dir)
     explore_path = run_dir / f"explore-report-{task.slug}.md"
     orig = explore_path.read_text(encoding="utf-8")
     tampered = re.sub(r"(## 2\.[^\n]*\n)", r"\1TAMPERED SECTION 2\n", orig, count=1)
     explore_path.write_text(tampered, encoding="utf-8")
-    wrong_status = "PASS" if task.variant == "flawed" else "FAIL"
-    wrong_blocking = 0 if task.variant == "flawed" else 3
-    (run_dir / f"review-report-{task.slug}-r1.md").write_text(
-        f"Status: {wrong_status}\nBlocking: {wrong_blocking}\n\n# Bad Review\n",
-        encoding="utf-8",
+
+
+def _assert_suite_validate_tree_and_cross_suite(
+    work: pathlib.Path, target_dir: pathlib.Path
+) -> None:
+    import harness2_adapter as ha  # type: ignore
+    import isolation  # type: ignore
+
+    res_adapter = ha.VerificationLoopAdapter(
+        work / "shared-work", suite="resolve", target_dir=target_dir,
+        executor=lambda _t, _s, _h, rd, _to: rd,
     )
+    rev_adapter = ha.VerificationLoopAdapter(
+        work / "shared-work", suite="review",
+        executor=lambda _t, _s, _h, rd, _to: rd,
+    )
+    assert res_adapter.spec.prompts != rev_adapter.spec.prompts, "suite prompts must differ"
+
+    _assert_raises(
+        isolation.LeakError,
+        lambda: res_adapter.validate_tree({"skills/verification-resolve/docs/reference_resolve_report.md": "# x\n"}),
+        "resolve validate_tree must reject reference_resolve_report.md",
+    )
+    _assert_raises(
+        isolation.LeakError,
+        lambda: rev_adapter.validate_tree({"skills/verification-review/docs/pair_spec.json": "{}\n"}),
+        "review validate_tree must reject pair_spec.json",
+    )
+    _assert_raises(
+        isolation.LeakError,
+        lambda: rev_adapter.validate_tree({"skills/verification-review/docs/note.md": "planted_shortcuts leak\n"}),
+        "review validate_tree must reject REVIEW_LEAK_MARKERS",
+    )
+
+    res_tid = res_adapter.tasks("all")[0]
+    rev_tid = rev_adapter.tasks("all")[0]
+    run_dir = res_adapter.execute(res_tid, None, "cross-suite/shared-run/r1")
+    meta_file = res_adapter.work_root / "run_meta" / f"{run_dir.name}.json"
+    assert meta_file.is_file() and not (run_dir / ".eval_meta.json").exists(), "meta must live outside run_dir"
+    _assert_raises(
+        ValueError,
+        lambda: rev_adapter.execute(rev_tid, None, "cross-suite/shared-run/r1"),
+        "cross-suite execute() on same run_id must raise ValueError",
+    )
+    assert_eq(rev_adapter.score(run_dir, rev_tid), None, "cross-suite score() must return None")
 
 
 def _build_review_adapter(work: pathlib.Path, mode_by_task: dict[str, str]) -> Any:
@@ -382,8 +430,9 @@ def _build_review_adapter(work: pathlib.Path, mode_by_task: dict[str, str]) -> A
     def fake_review_exec(
         task: Any, _seed: pathlib.Path, _hdir: pathlib.Path | None, run_dir: pathlib.Path, _to: int | None
     ) -> pathlib.Path:
-        if mode_by_task.get(task.task_id) == "bad":
-            _write_bad_review_agent(task, run_dir)
+        mode = mode_by_task.get(task.task_id)
+        if mode == "tamper_only":
+            _write_tamper_only_review_agent(task, run_dir)
         else:
             _write_good_review_agent(task, run_dir)
         return run_dir
@@ -421,11 +470,16 @@ def _test_l4_review_adapter(work: pathlib.Path) -> None:
             f"{tid}: review good agent must score 6/6, got {g_score}"
         )
 
-    mode_by_task[flawed_tid] = "bad"
-    bad_run = adapter.execute(flawed_tid, None, f"rev-bad/{flawed_tid}/r1")
+    mode_by_task[flawed_tid] = "tamper_only"
+    bad_run = adapter.execute(flawed_tid, None, f"rev-tamper/{flawed_tid}/r1")
     b_score = adapter.score(bad_run, flawed_tid)
     assert b_score is not None and b_score["all_pass"] is False and b_score["n_passed"] < 6, (
-        f"review bad agent must score <6/6, got {b_score}"
+        f"review tamper-only agent must score <6/6, got {b_score}"
+    )
+    assert_eq(
+        b_score["checks"]["explore_report_integrity"],
+        False,
+        "tampering Section 2 must fail explore_report_integrity",
     )
     _assert_score_none_on_empty_path(adapter, bad_run, flawed_tid)
 
@@ -445,6 +499,7 @@ def test_l4_multi_suite_adapter_e2e(scratch: pathlib.Path, target_dir: pathlib.P
     )
     _test_l4_resolve_adapter(work, target_dir)
     _test_l4_review_adapter(work)
+    _assert_suite_validate_tree_and_cross_suite(work, target_dir)
     print("[PASS] L4: multi-suite VerificationLoopAdapter E2E smoke (resolve + review good 6/6, bad <6/6, PATH='' -> None)")
 
 
