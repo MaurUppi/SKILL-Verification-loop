@@ -22,11 +22,11 @@ RAW_IDENT_RE = re.compile(r"\br#(?=[A-Za-z_])")
 HARDCODED_TEST_ATTR_RE = re.compile(
     r"^#\s*\[\s*(?:(?:::\s*)?[A-Za-z_][A-Za-z0-9_]*\s*::\s*)*test\b"
 )
-CFG_ATTR_TEST_RE = re.compile(r"^#!?\s*\[\s*cfg_attr\s*\([\s\S]*\btest\b")
+CFG_ATTR_TEST_RE = re.compile(r"^#!?\s*\[\s*cfg_attr\s*\([^,]*,[\s\S]*\btest\b")
 CFG_ATTR_IGNORE_RE = re.compile(r"^#!?\s*\[\s*cfg_attr\s*\([\s\S]*\bignore\b")
 AUX_IGNORE_RE = re.compile(r"#\s*\[\s*ignore(?:\s*=|\s*\(|\s*\])")
 AUX_PROP_ASSUME_RE = re.compile(r"\bprop_assume\s*!\s*[(\[{]")
-AUX_PROP_FILTER_RE = re.compile(r"\.\s*prop_filter(?:_map)?\s*\(")
+AUX_PROP_FILTER_RE = re.compile(r"(?:\.|::)\s*prop_filter(?:_map)?\s*\(")
 ANY_PATH_ASSIGN_RE = re.compile(r"\bpath\s*=")
 SAFE_PATH_ATTR_RE = re.compile(r'^#\s*\[\s*path\s*=\s*"([A-Za-z0-9_-]+\.rs)"\s*\]$')
 INCLUDE_MACRO_RE = re.compile(r"\binclude(?:_str|_bytes)?\s*!\s*[(\[{]")

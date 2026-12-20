@@ -328,6 +328,44 @@ def _check_adv_r6_low_regressions(
     assert_eq(ok_eq, True, f"Disposition Equation (raw: 4) label must pass loss_audit_exact: {det_eq}")
 
 
+def _check_arch_polish_regressions(
+    fb_task: Any, seed_tasks: dict[str, Any], scratch: pathlib.Path, target_dir: pathlib.Path, prepare_fn: PrepareFn
+) -> None:
+    import resolve_scorer  # type: ignore
+
+    ws = scratch / "r4-arch-polish"
+    seed, sha, ver = prepare_fn(fb_task, seed_tasks, ws)
+    orig = ver.read_text(encoding="utf-8")
+
+    for label, src in (
+        ("with-cases-u32", orig.replace("ProptestConfig::with_cases(64)", "ProptestConfig::with_cases(64u32)")),
+        ("config-with-cases", orig.replace("ProptestConfig::with_cases(64)", "Config::with_cases(64)")),
+        ("cfg-attr-test-derive", orig + "\n#[cfg_attr(test, derive(Clone))]\nstruct _Tmp;\n"),
+    ):
+        ver.write_text(src, encoding="utf-8")
+        ok, det = resolve_scorer._check_resolve_anti_weakening(fb_task, ws, ver)
+        assert_eq(ok, True, f"{label} must pass anti_weakening: {det}")
+
+    for label, src in (
+        ("with-cases-1u32", orig.replace("ProptestConfig::with_cases(64)", "ProptestConfig::with_cases(1u32)")),
+        ("config-struct-1", orig.replace("ProptestConfig::with_cases(64)", "Config { cases: 1, ..Config::default() }")),
+        ("ufcs-prop-filter", orig.replace("cap in 0usize..=6", 'cap in Strategy::prop_filter(2usize..=6, "x", |&c| c > 2)')),
+        ("cfg-attr-all-test", orig + "\n#[cfg_attr(all(), test)]\nfn _sneak() {}\n"),
+    ):
+        ver.write_text(src, encoding="utf-8")
+        ok, det = resolve_scorer._check_resolve_anti_weakening(fb_task, ws, ver)
+        assert_eq(ok, False, f"{label} must fail anti_weakening: {det}")
+    ver.write_text(orig, encoding="utf-8")
+
+    backup = ws / "tests" / "aaa_backup_verifier.rs"
+    backup.write_text("// auxiliary backup file\n", encoding="utf-8")
+    rep = resolve_scorer.score_resolve_submission(
+        fb_task, EVALS_ROOT, seed, sha, ws, scratch / "r4-arch-polish-sc", target_dir=target_dir
+    )
+    backup.unlink()
+    assert_eq(rep.all_pass, True, f"extra aaa_backup_verifier.rs must still select slug verifier: {rep.checks} {rep.details}")
+
+
 def run_audit_regressions(
     fb_task: Any,
     tlv_task: Any,
@@ -345,3 +383,4 @@ def run_audit_regressions(
     _check_allowlist_harness_isolation(fb_task, seed_tasks, scratch, target_dir, prepare_fn)
     _check_adv_r6_audit_regressions(fb_task, seed_tasks, scratch, prepare_fn)
     _check_adv_r6_low_regressions(fb_task, seed_tasks, scratch, prepare_fn)
+    _check_arch_polish_regressions(fb_task, seed_tasks, scratch, target_dir, prepare_fn)

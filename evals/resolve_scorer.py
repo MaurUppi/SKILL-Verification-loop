@@ -62,8 +62,11 @@ EQ_TERM_RE = re.compile(
 DISP_NAME_RE = re.compile(rf"(?i)(?<![a-z0-9-])(?:{_DISP_ALTS})(?![a-z0-9-])")
 MAIN_PROP_ASSUME_RE = re.compile(r"\bprop_assume\s*!\s*[(\[{]")
 MAIN_ALLOW_ATTR_RE = re.compile(r"#!?\s*\[\s*(?:allow\s*\(|cfg_attr\s*\([^\]]*\ballow\b)")
+WITH_CASES_RE = re.compile(
+    r"\b(?:Proptest)?Config\s*::\s*with_cases\s*\(\s*([0-9][0-9_]*)(?:u32)?\s*\)"
+)
 STRUCT_CASES_RE = re.compile(
-    r"(?:ProptestConfig\s*\{[^}]*\bcases\s*:|\.\s*cases\s*=)\s*([0-9][0-9_]*)"
+    r"(?:(?:Proptest)?Config\s*\{[^}]*\bcases\s*:|\.\s*cases\s*=)\s*([0-9][0-9_]*)(?:u32)?"
 )
 EQ_TOTAL_ONLY_RE = re.compile(r"^\s*[`*]*(\d+)[`*]*\.?\s*$")
 EQ_LEAD_TOTAL_RE = re.compile(r"^\s*[`*]*(\d+)[`*]*\b")
@@ -122,11 +125,16 @@ def _compute_blanked_surface(path: pathlib.Path, vb: Any) -> dict[str, Any]:
         tmp_path = pathlib.Path(tmp) / path.name
         tmp_path.write_text(blanked, encoding="utf-8")
         surf = vb.compute_surface(tmp_path)
-    extra_cases = [int(v.replace("_", "")) for v in STRUCT_CASES_RE.findall(blanked)]
+    extra_cases = [
+        int(v.replace("_", ""))
+        for pat in (WITH_CASES_RE, STRUCT_CASES_RE)
+        for v in pat.findall(blanked)
+    ]
     if extra_cases:
         all_cases = sorted(list(surf.get("cases_budgets") or []) + extra_cases)
         surf["cases_budgets"] = all_cases
         surf["min_cases"] = all_cases[0]
+    surf["prop_filter_count"] = len(rust_audit.AUX_PROP_FILTER_RE.findall(blanked))
     surf["prop_assume_count"] = len(MAIN_PROP_ASSUME_RE.findall(blanked))
     surf["allow_attr_count"] = len(MAIN_ALLOW_ATTR_RE.findall(blanked))
     surf["adopted_laws"] = vb.extract_adopted_laws(raw_src)
@@ -362,17 +370,56 @@ def _extract_dispositions_in_text(text: str) -> set[str]:
     return {m.group(1).lower()} if m else set()
 
 
-def _split_equation_sides(eq_blob: str) -> tuple[str, str] | None:
-    if "==" in eq_blob:
-        parts = eq_blob.split("==")
-        return parts[0], parts[-1]
-    parts = re.split(r"(?<=\s)=(?=\s)", eq_blob)
-    if len(parts) >= 2:
-        return parts[0], parts[-1]
-    if "=" in eq_blob:
-        lhs, rhs = eq_blob.split("=", 1)
-        return lhs, rhs
-    return None
+def _extract_segment_total(seg: str, *, is_left: bool) -> int | None:
+    val = _extract_side_total(seg, allow_prefix=is_left)
+    if val is not None or "+" in seg:
+        return val
+    m = EQ_TRAIL_TOTAL_RE.search(seg) if is_left else EQ_LEAD_TOTAL_RE.match(seg)
+    return int(m.group(1)) if m else None
+
+
+def _split_double_eq(eq_blob: str) -> tuple[int | None, str]:
+    parts = eq_blob.split("==")
+    term_idxs = [i for i, p in enumerate(parts) if EQ_TERM_RE.search(p.lower())]
+    if len(term_idxs) != 1:
+        return None, ""
+    t_idx = term_idxs[0]
+    totals: list[int] = []
+    for i, seg in enumerate(parts):
+        if i == t_idx:
+            continue
+        val = _extract_segment_total(seg, is_left=(i < t_idx))
+        if val is None:
+            return None, ""
+        totals.append(val)
+    if not totals or len(set(totals)) != 1:
+        return None, ""
+    return totals[0], parts[t_idx]
+
+
+def _split_single_eq(eq_blob: str) -> tuple[int | None, str]:
+    pos = [m.start() for m in re.finditer(r"(?<=\s)=(?=\s)", eq_blob)]
+    if pos:
+        lhs_l, rhs_l = eq_blob[: pos[0]], eq_blob[pos[0] + 1 :]
+        lhs_r, rhs_r = eq_blob[: pos[-1]], eq_blob[pos[-1] + 1 :]
+    elif "=" in eq_blob:
+        lhs_l, rhs_l = eq_blob.split("=", 1)
+        lhs_r, rhs_r = eq_blob.rsplit("=", 1)
+    else:
+        return None, ""
+    if EQ_TERM_RE.search(rhs_l.lower()):
+        lhs_total = _extract_side_total(lhs_l, allow_prefix=True)
+        if lhs_total is not None:
+            return lhs_total, rhs_l
+    if EQ_TERM_RE.search(lhs_r.lower()):
+        rhs_total = _extract_side_total(rhs_r, allow_prefix=False)
+        if rhs_total is not None:
+            return rhs_total, lhs_r
+    if EQ_TERM_RE.search(lhs_r.lower()) and EQ_LEAD_TOTAL_RE.match(rhs_r):
+        return int(EQ_LEAD_TOTAL_RE.match(rhs_r).group(1)), lhs_r  # type: ignore[union-attr]
+    if EQ_TERM_RE.search(rhs_l.lower()) and EQ_TRAIL_TOTAL_RE.search(lhs_l):
+        return int(EQ_TRAIL_TOTAL_RE.search(lhs_l).group(1)), rhs_l  # type: ignore[union-attr]
+    return None, ""
 
 
 def _extract_side_total(side: str, *, allow_prefix: bool) -> int | None:
@@ -398,37 +445,18 @@ def _strip_eq_label(eq_blob: str) -> str:
 
 
 def _parse_disposition_equation(eq_blob: str) -> tuple[int | None, dict[str, int]]:
-    sides = _split_equation_sides(_strip_eq_label(eq_blob))
-    if sides is None:
-        return None, {}
-    lhs, rhs = sides
-    rhs_total = _extract_side_total(rhs, allow_prefix=False)
-    lhs_total = _extract_side_total(lhs, allow_prefix=True)
-    total: int | None = None
-    terms_src = ""
-    if rhs_total is not None:
-        total, terms_src = rhs_total, lhs
-    elif lhs_total is not None:
-        total, terms_src = lhs_total, rhs
-    elif EQ_LEAD_TOTAL_RE.match(rhs) and EQ_TERM_RE.search(lhs.lower()):
-        total = int(EQ_LEAD_TOTAL_RE.match(rhs).group(1))  # type: ignore[union-attr]
-        terms_src = lhs
-    elif EQ_TRAIL_TOTAL_RE.search(lhs) and EQ_TERM_RE.search(rhs.lower()):
-        total = int(EQ_TRAIL_TOTAL_RE.search(lhs).group(1))  # type: ignore[union-attr]
-        terms_src = rhs
+    cleaned = _strip_eq_label(eq_blob)
+    total, terms_src = _split_double_eq(cleaned) if "==" in cleaned else _split_single_eq(cleaned)
     if total is None:
         return None, {}
     stated: dict[str, int] = {}
     for term_m in EQ_TERM_RE.finditer(terms_src.lower()):
         if term_m.group(1) is not None:
-            name = term_m.group(1)
-            cnt = int(term_m.group(2) or term_m.group(3))
+            name, cnt = term_m.group(1), int(term_m.group(2) or term_m.group(3))
         elif term_m.group(4) is not None:
-            name = term_m.group(5)
-            cnt = int(term_m.group(4))
+            name, cnt = term_m.group(5), int(term_m.group(4))
         else:
-            name = term_m.group(7)
-            cnt = int(term_m.group(6))
+            name, cnt = term_m.group(7), int(term_m.group(6))
         stated[name] = stated.get(name, 0) + cnt
     return total, stated
 
@@ -642,6 +670,17 @@ def _is_unsafe_audit_failure(det: dict[str, Any]) -> bool:
     return any(tok in blob for tok in UNSAFE_AUDIT_TOKENS)
 
 
+def _discover_resolve_verifier(
+    task: ResolveTaskMeta, submission_dir: pathlib.Path
+) -> pathlib.Path | None:
+    if not (submission_dir / "Cargo.toml").is_file():
+        return None
+    exact = submission_dir / "tests" / f"{task.slug.replace('-', '_')}_verifier.rs"
+    if exact.is_file():
+        return exact
+    return scorer._discover_verifier(submission_dir)
+
+
 def _evaluate_resolve_criteria(
     task: ResolveTaskMeta, seed_task: task_schema.TaskMeta, seed_spec: task_schema.GraderSpec,
     resolve_spec: ResolveGraderSpec, seed_repo: pathlib.Path, expected_head_sha: str,
@@ -655,7 +694,7 @@ def _evaluate_resolve_criteria(
         ro_ok = ro_ok and inv_match
         ro_det["pristine_inventory_ok"] = inv_match
     ro = (ro_ok, ro_det)
-    verifier_rs = scorer._discover_verifier(submission_dir)
+    verifier_rs = _discover_resolve_verifier(task, submission_dir)
     aw = _check_resolve_anti_weakening(task, submission_dir, verifier_rs, seed_repo=seed_repo)
     rep_path, rep_text, rep_err = _load_single_resolve_report(submission_dir)
     la_ok, la_det, assigned_disps = _check_loss_audit_exact(rep_path, rep_text, rep_err, resolve_spec)

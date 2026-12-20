@@ -448,6 +448,8 @@ def _check_adv_r3_ledger_and_stage_regressions(
         ("raw_items == 4", "- raw_items == 4", eq_orig),
         ("count-first terms", "- **Raw items in review report**: `4`", "3 (fixed-now) + 1 (refuted) == 4"),
         ("non-bold bullet after LHS eq", "- **Raw items in review report**: `4`", "4 == fixed-now (3) + refuted (1)\n- Verified items: 4"),
+        ("chained double-eq", "- **Raw items in review report**: `4`", "raw_items (4) == fixed-now (3) + refuted (1) == 4"),
+        ("single-eq name=n", "- **Raw items in review report**: `4`", "fixed-now = 3 + refuted = 1 = 4"),
     ):
         var = base_txt.replace("- **Raw items in review report**: `4`", raw_rep).replace(eq_orig, eq_rep)
         ok_v, det_v, _ = resolve_scorer._check_loss_audit_exact(rep, var, None, spec)
