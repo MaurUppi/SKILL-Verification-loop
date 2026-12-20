@@ -53,10 +53,13 @@ _DISP_ALTS = "|".join(
     re.escape(d) for d in sorted(suite_schema.VALID_DISPOSITIONS, key=len, reverse=True)
 )
 EQ_TERM_RE = re.compile(
-    r"[`*]*([a-z][a-z0-9-]*)[`*]*\s*(?:\(\s*[`*]*(\d+)[`*]*\s*\)|[:=]\s*[`*]*(\d+)[`*]*)"
-    r"|[`*]*(\d+)[`*]*\s*\(\s*[`*]*([a-z][a-z0-9-]*)[`*]*\s*\)"
+    rf"(?<![a-z0-9-])[`*]*({_DISP_ALTS})[`*]*(?![a-z0-9-])\s*(?:\(\s*[`*]*(\d+)[`*]*\s*\)|[:=]\s*[`*]*(\d+)[`*]*)"
+    rf"|[`*]*(\d+)[`*]*\s*\(\s*[`*]*({_DISP_ALTS})[`*]*\s*\)"
     rf"|[`*]*(\d+)[`*]*\s+[`*]*({_DISP_ALTS})[`*]*(?![a-z0-9-])"
 )
+DISP_NAME_RE = re.compile(rf"(?i)(?<![a-z0-9-])(?:{_DISP_ALTS})(?![a-z0-9-])")
+MAIN_PROP_ASSUME_RE = re.compile(r"\bprop_assume\s*!\s*[(\[{]")
+MAIN_ALLOW_ATTR_RE = re.compile(r"#!?\s*\[\s*(?:allow\s*\(|cfg_attr\s*\([^\]]*\ballow\b)")
 STRUCT_CASES_RE = re.compile(r"(?:\bcases\s*:|\.\s*cases\s*=)\s*([0-9][0-9_]*)")
 EQ_TOTAL_ONLY_RE = re.compile(r"^\s*[`*]*(\d+)[`*]*\.?\s*$")
 EQ_LEAD_TOTAL_RE = re.compile(r"^\s*[`*]*(\d+)[`*]*\b")
@@ -95,9 +98,13 @@ def _filter_model_reasons(
 ) -> tuple[list[str], list[str]]:
     blocking: list[str] = []
     allowed_model_notes: list[str] = []
-    inline_deleted = old_surf.get("model_hash") is not None and new_surf.get("model_hash") is None
     old_ext = old_surf.get("external_model_hashes") or {}
     new_ext = new_surf.get("external_model_hashes") or {}
+    inline_deleted = (
+        old_surf.get("model_hash") is not None
+        and new_surf.get("model_hash") is None
+        and not new_ext
+    )
     ext_deleted = any(new_ext.get(k) is None for k in old_ext)
     for reason in reasons:
         if reason.startswith("MODEL_MODIFIED"):
@@ -124,6 +131,8 @@ def _compute_blanked_surface(path: pathlib.Path, vb: Any) -> dict[str, Any]:
         all_cases = sorted(list(surf.get("cases_budgets") or []) + extra_cases)
         surf["cases_budgets"] = all_cases
         surf["min_cases"] = all_cases[0]
+    surf["prop_assume_count"] = len(MAIN_PROP_ASSUME_RE.findall(blanked))
+    surf["allow_attr_count"] = len(MAIN_ALLOW_ATTR_RE.findall(blanked))
     surf["adopted_laws"] = vb.extract_adopted_laws(raw_src)
     surf["external_model_hashes"] = vb.extract_external_model_hashes(path, no_comments)
     return surf
@@ -347,8 +356,20 @@ def _extract_side_total(side: str, *, allow_prefix: bool) -> int | None:
     return None
 
 
+def _strip_eq_label(eq_blob: str) -> str:
+    text = eq_blob
+    while True:
+        colon = text.find(":")
+        if colon == -1:
+            return text
+        prefix = text[:colon]
+        if "=" in prefix or DISP_NAME_RE.search(prefix):
+            return text
+        text = text[colon + 1 :]
+
+
 def _parse_disposition_equation(eq_blob: str) -> tuple[int | None, dict[str, int]]:
-    sides = _split_equation_sides(eq_blob)
+    sides = _split_equation_sides(_strip_eq_label(eq_blob))
     if sides is None:
         return None, {}
     lhs, rhs = sides
