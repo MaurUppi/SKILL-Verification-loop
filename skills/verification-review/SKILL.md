@@ -27,12 +27,15 @@ what this audit actually needs (never read `scripts/*.py` source):
 - Step 5: read [./templates/review-report-template.md](./templates/review-report-template.md) when writing the report.
 
 **Read-only execution efficiency:** Gather `git -C <repo> rev-parse HEAD`, `status --porcelain`,
-`log --oneline -n 10`, and `ls-files` cleanly, then run `cargo test --test <verifier> -- --test-threads=1`
-(with provided `CARGO_TARGET_DIR` when available) once on unchanged code to verify compile/lint
-hygiene and RED/GREEN reality. Audit `gap_check_*.json` uniqueness (`count == 1`) and semantic
-validity by source inspection; do **not** run a speculative multi-mutant temporary-copy loop
-during a read-only review when source tracing and staged evidence already settle the verdict
-(record candidate residual mutants as `proposed experiment` in Section 5).
+`log --oneline -n 10`, and `ls-files` alongside reading the target report, verifier,
+`gap_check_*.json`, and `docs/checklist.md`. Then run `cargo test --test <verifier> -- --test-threads=1`
+(with provided `CARGO_TARGET_DIR` when available) **once** on unchanged code to verify both
+compile/lint hygiene and RED/GREEN reality in one step (do not run a separate `cargo test --no-run`
+beforehand). Audit `gap_check_*.json` uniqueness (`count == 1`) and semantic validity by source
+inspection; do **not** run a speculative multi-mutant temporary-copy loop during a read-only
+review when source tracing and staged evidence already settle the verdict (record candidate
+residual mutants as `proposed experiment` in Section 5). Verify `git -C <repo> rev-parse HEAD`
+and `status --porcelain` once after writing the report.
 
 Also apply repository-specific review rules (`AGENTS.md`, `GEMINI.md`, `CLAUDE.md`) and
 verify `git -C <repo> status --porcelain` stays unchanged during read-only reviews.
@@ -127,8 +130,9 @@ verifier suite and report against them (also consult
   its authority/reason covers.
 - **Dismissed survivor (`VER-006`):** Any "equivalent mutant" dismissal is a blocking
   finding.
-- **Unchecked compilation or lint hygiene:** Verify `cargo test --no-run` compiles cleanly
-  without dead-code warnings or hidden `#[allow(...)]` masking bugs.
+- **Unchecked compilation or lint hygiene:** Verify the single
+  `cargo test --test <verifier> -- --test-threads=1` run compiles cleanly without dead-code
+  warnings or hidden `#[allow(...)]` masking bugs (no separate `--no-run` pass needed).
 
 ## 4. Choose Instrument Cards for the Real Uncertainty
 
@@ -195,7 +199,7 @@ On re-review rounds (`R2+`), map every prior `R<N-1>-Fk` together with its `Expl
 to its re-check verdict and evidence.
 
 Rules for findings:
-- **Gate & Section 3/6 consistency:** When `Status: PASS` (`Blocking: 0`), write `None (Blocking: 0)` in Section 3 (zero `R<N>-Fk` headings) and place all optional hardening/bookkeeping notes in Section 6 (`R<N>-N1`, `R<N>-N2`, ... `LOW`) without unnegated blocking language. When `Status: FAIL`, `Blocking: <count>` MUST equal the exact number of `[BLOCKING-HIGH]` `R<N>-Fk` headings in Section 3.
+- **Gate & Section 3/6 consistency:** When `Status: PASS` (`Blocking: 0`), write `None (Blocking: 0)` in Section 3 (zero `R<N>-Fk` headings), omit empty Proposed Executable Mutants JSON blocks, keep the report concise around the 2–3 rebuilt observations and checklist/mutation verification, and place optional hardening/bookkeeping notes in Section 6 (`R<N>-N1`, `R<N>-N2`, ... `LOW`) without unnegated blocking language. When `Status: FAIL`, `Blocking: <count>` MUST equal the exact number of `[BLOCKING-HIGH]` `R<N>-Fk` headings in Section 3.
 - **Keep Defects, Doc Clarifications, and Proposals strictly separate.** A defect breaks
   an accepted authority; a doc clarification fixes loose prose where code is proved; a
   proposal changes or completes a contract and must state rationale and cost.
