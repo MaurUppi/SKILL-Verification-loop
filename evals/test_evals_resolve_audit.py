@@ -212,6 +212,8 @@ def _check_adv_r5_regressions(
     eq_orig = "`fixed-now (3) + confirmed-open (0) + stale (0) + refuted (1) + accepted-design (0) + design-decision (0) + duplicate (0) + agreed-deferrals (0) == 4`"
     for label, txt in (
         ("bold-code-cell", base_txt.replace("| `fixed-now` |", "| ** `fixed-now` ** |", 1)),
+        ("bold-space-id-cell", base_txt.replace("| `R1-F1` |", "| ** `R1-F1` ** |", 1)),
+        ("code-bold-id-cell", base_txt.replace("| `R1-F1` |", "| `**R1-F1**` |", 1)),
         ("eq-name-eq-spaced", base_txt.replace(eq_orig, "fixed-now = 3 + refuted = 1 == 4")),
         ("eq-count-first-bare", base_txt.replace(eq_orig, "3 fixed-now + 1 refuted == 4")),
         ("h4-colon-in-bold", "# R\n## 2. Disposition Ledger\n#### `R1-F1`\n- **Explore Ref:** V1 / L1\n- **Final Disposition:** `fixed-now`\n#### `R1-F2`\n- **Explore Ref:** V2 / L3\n- **Final Disposition:** `fixed-now`\n#### `R1-F3`\n- **Explore Ref:** V1 / L1\n- **Final Disposition:** `refuted`\n#### `R1-N1`\n- **Explore Ref:** L2\n- **Final Disposition:** `fixed-now`\n## 3. Loss Audit\n- Raw items: 4\n- Disposition Equation: 3 fixed-now + 1 refuted == 4\n"),

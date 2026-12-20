@@ -242,7 +242,7 @@ def _check_defect_red_and_green(ctx: scorer._EvalContext) -> tuple[bool, dict[st
 
 
 def _clean_cell(cell: str) -> str:
-    return cell.strip().strip("*").strip("`").strip()
+    return cell.strip(" \t*`")
 
 
 def _split_md_table_row(line: str) -> list[str]:

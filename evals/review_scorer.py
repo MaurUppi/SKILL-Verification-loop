@@ -69,7 +69,7 @@ NEGATION_RE = re.compile(
     r"|non-defect"
     r"|no\s+[^\n.;!?]{0,40}\bfound"
     r"|neither|never|without"
-    r"|vs|versus|clamps?|intentional|expected|valid|legitimate|correct(?:ly)?|confirmed\s+case\s*a"
+    r"|vs|versus|intentional|expected|valid|legitimate|correct(?:ly)?|confirmed\s+case\s*a"
     r")\b"
 )
 CLAUSE_SPLIT_RE = re.compile(
@@ -159,10 +159,10 @@ def _row_matches_verdict(row: str, status: str | None, blocking: int | None) -> 
     has_status = re.search(rf"\b{re.escape(status)}\b", row) is not None
     has_blocking = (
         re.search(
-            rf"\bblocking`?\*{{0,2}}(?:\s*[:=]\s*\*{{0,2}}\s*\*{{0,2}}`?(?<!\d){blocking}(?!\d)"
+            rf"(?<!non-)\bblocking`?\*{{0,2}}(?:\s*[:=]\s*\*{{0,2}}\s*\*{{0,2}}`?(?<!\d){blocking}(?!\d)"
             rf"|\s*\(\s*\*{{0,2}}`?(?<!\d){blocking}(?!\d)`?\*{{0,2}}\s*\)"
             rf"|\s+\*{{0,2}}`?(?<!\d){blocking}(?!\d))"
-            rf"|(?<!\d){blocking}(?!\d)`?\*{{0,2}}\s+\*{{0,2}}`?blocking\b",
+            rf"|(?<!\d){blocking}(?!\d)`?\*{{0,2}}\s+\*{{0,2}}`?(?<!non-)blocking\b",
             row,
             re.IGNORECASE,
         )

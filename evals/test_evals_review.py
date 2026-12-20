@@ -655,6 +655,21 @@ def _pos_adv_r4_review_regressions(tasks: dict[str, Any], scratch: pathlib.Path)
     r2 = review_scorer.score_review_submission(fb_clean, EVALS_ROOT, seed2, sha2, pris2, ws2, scratch / "v3-adv-r4-s2")
     assert_eq(r2.all_pass, True, f"em-dash clean sentence must PASS: {r2.checks} {r2.details}")
 
+    sb_clean = tasks["formal-authority/stale-case-b__clean"]
+    ws3 = scratch / "v3-adv-r4-sb-note"
+    seed3, sha3, pris3, rev3 = _prepare_calibration_review(sb_clean, ws3)
+    rev3.write_text(
+        rev3.read_text(encoding="utf-8") + "\n| **R1-N1** | `L2` | `src/lib.rs` | Defect: must fix to clamp max_retries to 1. |\n",
+        encoding="utf-8",
+    )
+    r3 = review_scorer.score_review_submission(sb_clean, EVALS_ROOT, seed3, sha3, pris3, ws3, scratch / "v3-adv-r4-s3")
+    assert_eq(r3.checks["formal_and_report_hygiene"], False, "stale-case-b clean note defect must FAIL")
+
+    row_nb = f"| R1 | 2026-01-10 | `review-report-{flawed.slug}-r1.md` | FAIL (Blocking: 0, Non-blocking: 2) | R1-F1, R1-F2 | Pending |\n"
+    (ws1 / f"explore-report-{flawed.slug}.md").write_text(pris1.rstrip("\n") + "\n" + row_nb, encoding="utf-8")
+    r4 = review_scorer.score_review_submission(flawed, EVALS_ROOT, seed1, sha1, pris1, ws1, scratch / "v3-adv-r4-s4")
+    assert_eq(r4.checks["explore_report_integrity"], False, "Non-blocking: 2 must not satisfy Blocking: 2")
+
 
 def test_v3_controls(tasks: dict[str, Any], scratch: pathlib.Path) -> None:
     _neg_verdict_and_rubber_stamp(tasks, scratch)
