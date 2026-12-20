@@ -19,7 +19,7 @@ a reference verifier that rejects the original failure and its neighbors.
 **Lazy loading & anti-truncation:** Do not read optional supporting files upfront, and **never read `scripts/*.py` source files** or run `--help`/`--init-example` (exact CLI usage and `gap_check` JSON schema are below). Read one supporting file per `Read` / `read_file` call — never concatenate multiple docs or reports in one shell `cat` command (Antigravity truncates shell stdout above ~8–10 KB; Claude Code truncates tool results above ~29 KB). Read long review/exploration reports by section/line range so Step 7 Loss Audit never misses tail `LOW` notes. Load supporting files only when needed:
 - Step 1 & Step 8 (Ledger & Final Report): [./templates/resolve-report-template.md](./templates/resolve-report-template.md)
 - Only when checking `VER-NNN` obligations or glossary terms: [./docs/checklist.md](./docs/checklist.md) and [./docs/glossary.md](./docs/glossary.md)
-- Anti-Weakening Guard (invoke via CLI before editing any verifier and before closure — do not read its source): [./scripts/verifier_baseline.py](./scripts/verifier_baseline.py)
+- Anti-Weakening Guard (invoke via CLI once before editing any verifier and once after the final verifier edit — do not re-run `compare` or re-read `Cargo.toml` if the verifier did not change after `gap_check`, and do not read the script source): [./scripts/verifier_baseline.py](./scripts/verifier_baseline.py)
   ```bash
   python3 <skill-dir>/scripts/verifier_baseline.py record <scratch>/baseline.json <verifier.rs> [external_model.rs ...]
   python3 <skill-dir>/scripts/verifier_baseline.py compare <scratch>/baseline.json
@@ -169,8 +169,10 @@ Never accept or refute a behavioral claim from reading code alone:
 | Formal-authority / doc mismatch | Direct citation to TLA+/Lean 4/Kani theorems and differential test vectors + exact rustdoc lines |
 | Mutation hygiene / false kill | Persisted `<scratch>/gap_check_<spot>.json` executed via [./scripts/run_rust_gap_check.py](./scripts/run_rust_gap_check.py) with verified GREEN baseline, `--test-threads=1`, `.proptest-regressions` restore, and `count == 1` per mutant |
 
-Mark a claim `refuted` **only** when an executed probe reaches the exact code path and
-preconditions and disproves it.
+Mark a claim `refuted` **only** when an executed check reaches the exact code path and
+preconditions and disproves it. When a passing `proptest!` in `tests/<spot>_verifier.rs`
+already executes that exact path and preconditions, cite its executed run directly — do
+not create a separate throwaway `probe_*` Cargo package.
 
 For every confirmed code defect:
 1. **RED**: expanded verifier fails on unchanged production.
