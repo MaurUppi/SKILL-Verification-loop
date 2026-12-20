@@ -16,15 +16,19 @@ review to close the **entire class of bug** it reveals, not merely the single re
 case. A complete ledger or a standalone reproduction is only diagnosis; closure requires
 a reference verifier that rejects the original failure and its neighbors.
 
-**Lazy loading & anti-truncation:** Read one supporting file per `Read` / `read_file`
-call — never concatenate multiple docs or reports in one shell `cat` command (Antigravity
-truncates shell stdout above ~8–10 KB; Claude Code truncates tool results above ~29 KB).
-Read long review/exploration reports by section/line range so Step 7 Loss Audit never
-misses tail `LOW` notes. Load supporting files only when needed:
-- Before editing any verifier & before final closure (Anti-Weakening Guard — include standalone external model/support `.rs` files in `record`, and inspect diffs on any `REVIEW_NEEDED` / `BODY_MODIFIED` flag): [./scripts/verifier_baseline.py](./scripts/verifier_baseline.py)
+**Lazy loading & anti-truncation:** Do not read optional supporting files upfront, and **never read `scripts/*.py` source files** or run `--help`/`--init-example` (exact CLI usage and `gap_check` JSON schema are below). Read one supporting file per `Read` / `read_file` call — never concatenate multiple docs or reports in one shell `cat` command (Antigravity truncates shell stdout above ~8–10 KB; Claude Code truncates tool results above ~29 KB). Read long review/exploration reports by section/line range so Step 7 Loss Audit never misses tail `LOW` notes. Load supporting files only when needed:
 - Step 1 & Step 8 (Ledger & Final Report): [./templates/resolve-report-template.md](./templates/resolve-report-template.md)
-- When checking `VER-NNN` obligations or glossary terms: [./docs/checklist.md](./docs/checklist.md) and [./docs/glossary.md](./docs/glossary.md)
-- Step 5 (Mutation closure verification): [./scripts/run_rust_gap_check.py](./scripts/run_rust_gap_check.py)
+- Only when checking `VER-NNN` obligations or glossary terms: [./docs/checklist.md](./docs/checklist.md) and [./docs/glossary.md](./docs/glossary.md)
+- Anti-Weakening Guard (invoke via CLI before editing any verifier and before closure — do not read its source): [./scripts/verifier_baseline.py](./scripts/verifier_baseline.py)
+  ```bash
+  python3 <skill-dir>/scripts/verifier_baseline.py record <scratch>/baseline.json <verifier.rs> [external_model.rs ...]
+  python3 <skill-dir>/scripts/verifier_baseline.py compare <scratch>/baseline.json
+  ```
+- Step 5 Mutation closure runner (invoke via CLI in place on the existing working harness — do not copy the harness to a second directory or read the script source): [./scripts/run_rust_gap_check.py](./scripts/run_rust_gap_check.py)
+  ```bash
+  python3 <skill-dir>/scripts/run_rust_gap_check.py --config <scratch>/gap_check_<spot>.json --json-out <scratch>/gap_check_run_r1.json 2>&1 | tee <scratch>/gap_check_run_r1.log
+  ```
+  Minimal JSON keys: `harness_root` (existing working harness dir), optional `workspace_root` (for multi-crate workspaces only), `repo_crate` (abs path to target crate), `copy_dir` (`"crate-copy"`), `cargo_toml` (`"Cargo.toml"`), `target_dir` (`CARGO_TARGET_DIR`), `test_bin` (`"<spot>_verifier"`), `test_filters` (`[]`), `expected_tests` (`[]`), `allow_uncovered` (`false`), `crate_unit_tests` (`[...]`), `regression_files` (`["tests/<spot>_verifier.proptest-regressions"]`), `checkpoint_regex` (`"([A-Z]+[0-9]+[a-z]?\\[[^\\]]+\\])"`), `timeout_sec` (`60`), `baseline_timeout_sec` (`120`), `patches` (`[{"label","file","find","replace"}]`), `mutants` (`[{"id","file","find","replace","intent"}]`).
 
 Maintain read-only discipline on the target repository unless the developer explicitly
 approves modifying it (otherwise execute RED/GREEN/mutant closure on
@@ -41,16 +45,18 @@ approves modifying it (otherwise execute RED/GREEN/mutant closure on
     `review-report-<slug>-r*.md` / `review-*.md`). If no review report exists yet, inform
     the user and recommend running `verification-review` first.
   - If the input path is already a review report, use it directly as the raw review input.
-- Write the default combined ledger and resolution report to
-  `<dir>/resolve-report-<slug>-r<N>.md` (or `<scratch>/resolve-report-<slug>-r<N>.md` if
-  no report directory was given) following
+- Write **exactly one** combined ledger and resolution report: use the exact filename
+  requested by the user/task when specified (e.g. `resolve-report-<slug>.md`), otherwise
+  default to `<dir>/resolve-report-<slug>-r<N>.md` (never write duplicate copies under
+  both names), following
   [./templates/resolve-report-template.md](./templates/resolve-report-template.md).
 
-## 1. Write a Lossless Append-Only Ledger First
+## 1. Track a Lossless Append-Only Ledger First
 
-Before testing or editing anything, initialize `<dir>/resolve-report-<slug>-r<N>.md` from
-[./templates/resolve-report-template.md](./templates/resolve-report-template.md),
-capturing every item from the raw review (do not commit it unless asked):
+Before testing or editing anything, list every raw item from the review verbatim (for large
+reviews >15 items or multi-session runs, write the initial skeleton to the report file
+immediately; for compact reviews <=15 items, hold the verbatim item map and write the
+completed report once in Step 8 after Step 7 Loss Audit — do not commit it unless asked):
 
 - **Reuse the raw review's round-scoped IDs verbatim** (`R<N>-F1..Fk` for findings,
   `R<N>-N1..Nm` for `LOW` notes/footnotes) as the primary Ledger ID — **do not invent a
@@ -72,16 +78,23 @@ Keep three judgments strictly separate for every item:
    cleanup, or a follow-up investigation?
 
 Use **only** these seven dispositions (there is **no `skip`**):
-- `fixed-now` — both the repair and expanded verifier coverage (RED → GREEN → mutant) are
-  complete
-- `confirmed-open` — confirmed in-scope issue not yet fixed (remains open until fixed or
-  explicitly deferred by developer)
+- `fixed-now` — both the minimal repair (verified via persisted `gap_check` `patches` on
+  `<scratch>/<crate>-copy` when the target repository is read-only, or applied directly to
+  the repository when write-authorized) AND expanded verifier coverage (RED on unchanged
+  production → GREEN on patched copy → 100% mutant kills) are complete; note in Action
+  Taken when repository merge awaits developer approval
+- `confirmed-open` — confirmed in-scope issue whose repair or RED → GREEN → mutant closure
+  was **not** completed in this round (remains open until fixed or explicitly deferred by
+  developer)
 - `stale` — superseded by a newer commit (record any surviving test/design idea)
 - `refuted` — disproved by an executed probe reaching the exact path and preconditions
-- `accepted-design` — behavior already covered by an adopted law, formal proof
-  (TLA+/Lean 4/Kani), or recorded developer decision (cite exact authority)
-- `design-decision` — requires a developer choice on a contract/law change (state the
-  exact question, rival readings, and cost)
+- `accepted-design` — reviewer alleged *existing* behavior is a bug, but that behavior is
+  already required by an adopted law, formal proof (TLA+/Lean 4/Kani), or explicit
+  recorded decision, with no open contract-change proposal
+- `design-decision` — reviewer raises an open contract/law-change proposal (including `P*`
+  proposals or any item asking to decide between rival contract semantics, even when
+  current behavior is documented); state the exact question, rival readings, and cost, and
+  leave the contract unchanged pending developer sign-off
 - `duplicate` — linked to another ledger ID, preserving any unique details
 
 Deferral is rare and requires explicit developer consent, recording: open work, why it
@@ -196,9 +209,11 @@ Return to the **raw review** (not a summary) and verify:
 
 ## 8. Final Resolution Report (Default Output)
 
-Write the completed report to `<dir>/resolve-report-<slug>-r<N>.md` using
-[./templates/resolve-report-template.md](./templates/resolve-report-template.md).
-Lead with any **law changes requiring developer decisions**, then report:
+Write the single completed report to the user/task-specified report filename (or default
+`<dir>/resolve-report-<slug>-r<N>.md`) using
+[./templates/resolve-report-template.md](./templates/resolve-report-template.md) — keep
+each ledger row and section crisp and evidence-dense without repeating prose across
+sections. Lead with any **law changes requiring developer decisions**, then report:
 - **Laws**: for each touched law, what the verifier now proves, decisive witnesses
   (RED, neighbor, mutant), why the previous verifier missed it, and any remaining limits.
 - **Ledger summary**: every `R<N>-F*` / `R<N>-N*` (and any spawned `R<N>-S*`) item with
@@ -208,9 +223,12 @@ Lead with any **law changes requiring developer decisions**, then report:
 - **Verification log**: separate RED results, mutant kill results, and post-repair GREEN
   results with exact commands and persisted config/log paths.
 - **Loss audit**: exact counts by disposition and any remaining open coverage gaps.
-- **Readiness verdict** (when asked whether work is ready to merge): `ready`,
-  `not ready` (any `confirmed-open` defect or open `design-decision` blocks readiness),
-  `readiness unproven` (missing decisive witness), or `not assessed`.
+- **Readiness verdict** (when asked whether work is ready to merge): `ready` (all confirmed
+  items closed via `fixed-now`/`refuted`/`accepted-design`/`stale`/`duplicate` — including
+  verified `<scratch>/<crate>-copy` patch closure in read-only mode — with zero
+  `confirmed-open` and zero open `design-decision` items), `not ready` (any
+  `confirmed-open` defect or open `design-decision` blocks readiness), `readiness unproven`
+  (missing decisive witness), or `not assessed`.
 
 When the developer subsequently approves and merges fixes into the target repository,
 append the merge outcomes to **Section 8 (Implementation & Merge Record)** — and, if
