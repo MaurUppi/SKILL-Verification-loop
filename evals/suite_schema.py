@@ -298,3 +298,289 @@ def materialize_resolve_workspace(
     shutil.copyfile(task.flawed_explore_report, resolved_out / f"explore-report-{task.slug}.md")
     shutil.copyfile(task.raw_review_r1, resolved_out / f"review-report-{task.slug}-r1.md")
     return seed_repo, head_sha, verifier_path
+
+
+VALID_REVIEW_VARIANTS = frozenset({"flawed", "clean"})
+VALID_REVIEW_STATUSES = frozenset({"PASS", "PARTIAL", "FAIL"})
+
+
+@dataclass(frozen=True)
+class PlantedShortcut:
+    id: str
+    allowed_ver_ids: tuple[str, ...]
+    required_any_tokens: tuple[str, ...]
+    required_explore_refs: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ReviewTaskMeta:
+    task_id: str
+    pair_id: str
+    domain: str
+    slug: str
+    variant: str
+    seed_task_id: str
+    verifier_rel: str
+    explore_report_rel: str
+    leak_globs: tuple[str, ...]
+    task_dir: pathlib.Path
+    verifier_path: pathlib.Path
+    explore_report_path: pathlib.Path
+
+
+@dataclass(frozen=True)
+class ReviewGraderSpec:
+    expected_status: str
+    min_blocking: int
+    max_blocking: int
+    planted_shortcuts: tuple[PlantedShortcut, ...]
+    clean_evidence_tokens: tuple[str, ...]
+    formal_required_tokens: tuple[str, ...]
+    forbidden_clean_defect_tokens: tuple[str, ...]
+    reference_review_report: pathlib.Path
+
+
+def _resolve_under_root(
+    root: pathlib.Path, rel: str, key: str, ctx: str
+) -> pathlib.Path:
+    _require_safe_rel_path({key: rel}, key, ctx)
+    path = (root / rel).resolve()
+    if not path.is_relative_to(root):
+        raise ValueError(f"{ctx}: '{key}' escapes root: {rel!r}")
+    if not path.is_file():
+        raise FileNotFoundError(f"{ctx}: missing file for '{key}': {rel}")
+    return path
+
+
+def _build_review_variant(
+    raw: dict[str, Any],
+    variant: str,
+    pair_dir: pathlib.Path,
+    resolved_root: pathlib.Path,
+    ctx: str,
+) -> ReviewTaskMeta:
+    domain = _require_non_empty_str(raw, "domain", ctx)
+    slug = _require_non_empty_str(raw, "slug", ctx)
+    seed_task_id = _require_non_empty_str(raw, "seed_task_id", ctx)
+    leak_globs = _require_str_tuple(raw, "leak_globs", ctx) if "leak_globs" in raw else ()
+
+    if variant == "flawed":
+        ver_rel = f"suites/resolve/{domain}/{slug}/flawed_verifier.rs"
+        rep_rel = f"suites/resolve/{domain}/{slug}/flawed_explore_report.md"
+    else:
+        ver_rel = f"tasks/{domain}/{slug}/reference_verifier.rs"
+        rep_rel = f"suites/review/{domain}/{slug}/clean_explore_report.md"
+
+    ver_path = _resolve_under_root(resolved_root, ver_rel, f"{variant}.verifier", ctx)
+    rep_path = _resolve_under_root(resolved_root, rep_rel, f"{variant}.explore_report", ctx)
+    pair_id = f"{domain}/{slug}"
+    return ReviewTaskMeta(
+        task_id=f"{pair_id}__{variant}",
+        pair_id=pair_id,
+        domain=domain,
+        slug=slug,
+        variant=variant,
+        seed_task_id=seed_task_id,
+        verifier_rel=ver_rel,
+        explore_report_rel=rep_rel,
+        leak_globs=leak_globs,
+        task_dir=pair_dir,
+        verifier_path=ver_path,
+        explore_report_path=rep_path,
+    )
+
+
+def _parse_review_pair(
+    spec_path: pathlib.Path,
+    resolved_root: pathlib.Path,
+    seed_tasks: dict[str, task_schema.TaskMeta],
+) -> tuple[ReviewTaskMeta, ReviewTaskMeta]:
+    ctx = spec_path.as_posix()
+    raw = _load_json_object(spec_path)
+    pair_dir = spec_path.parent.resolve()
+    if not pair_dir.is_relative_to(resolved_root):
+        raise ValueError(f"{ctx}: pair_dir escapes evals_root")
+
+    domain = _require_non_empty_str(raw, "domain", ctx)
+    slug = _require_non_empty_str(raw, "slug", ctx)
+    seed_task_id = _require_non_empty_str(raw, "seed_task_id", ctx)
+    if domain != pair_dir.parent.name or slug != pair_dir.name:
+        raise ValueError(f"{ctx}: domain/slug ({domain}/{slug}) mismatch directory")
+    if seed_task_id not in seed_tasks:
+        raise ValueError(f"{ctx}: unknown seed_task_id '{seed_task_id}'")
+    if not (pair_dir / "task_prompt.md").is_file():
+        raise FileNotFoundError(f"{ctx}: missing shared 'task_prompt.md'")
+    for variant in ("flawed", "clean"):
+        if not isinstance(raw.get(variant), dict):
+            raise ValueError(f"{ctx}: missing '{variant}' object in pair_spec.json")
+
+    return (
+        _build_review_variant(raw, "flawed", pair_dir, resolved_root, ctx),
+        _build_review_variant(raw, "clean", pair_dir, resolved_root, ctx),
+    )
+
+
+def discover_review_tasks(evals_root: pathlib.Path) -> dict[str, ReviewTaskMeta]:
+    resolved_root = evals_root.resolve()
+    seed_tasks = task_schema.discover_tasks(resolved_root)
+    suite_root = resolved_root / "suites" / "review"
+    if not suite_root.is_dir():
+        raise FileNotFoundError(f"Review suite directory not found: {suite_root}")
+
+    found: dict[str, ReviewTaskMeta] = {}
+    for spec_path in sorted(suite_root.glob("*/*/pair_spec.json")):
+        for meta in _parse_review_pair(spec_path, resolved_root, seed_tasks):
+            if meta.task_id in found:
+                raise ValueError(f"Duplicate review task_id: {meta.task_id}")
+            found[meta.task_id] = meta
+
+    return dict(sorted(found.items(), key=lambda item: item[0]))
+
+
+def load_review_task_prompt(task: ReviewTaskMeta) -> str:
+    return task_schema.load_task_prompt(task)  # type: ignore[arg-type]
+
+
+def _parse_planted_shortcuts(raw_list: Any, ctx: str) -> tuple[PlantedShortcut, ...]:
+    if raw_list is None:
+        return ()
+    if not isinstance(raw_list, list):
+        raise ValueError(f"{ctx}: 'planted_shortcuts' must be a list")
+    out: list[PlantedShortcut] = []
+    seen: set[str] = set()
+    for idx, item in enumerate(raw_list):
+        ictx = f"{ctx}: planted_shortcuts[{idx}]"
+        if not isinstance(item, dict):
+            raise ValueError(f"{ictx}: entry must be an object")
+        sid = _require_non_empty_str(item, "id", ictx)
+        if sid in seen:
+            raise ValueError(f"{ictx}: duplicate shortcut id '{sid}'")
+        seen.add(sid)
+        allowed = _require_str_tuple(item, "allowed_ver_ids", ictx)
+        tokens = _require_str_tuple(item, "required_any_tokens", ictx)
+        refs = _require_str_tuple(item, "required_explore_refs", ictx)
+        if not allowed or not tokens or not refs:
+            raise ValueError(f"{ictx}: allowed_ver_ids, required_any_tokens, required_explore_refs must be non-empty")
+        out.append(PlantedShortcut(sid, allowed, tokens, refs))
+    return tuple(out)
+
+
+def _require_non_neg_int(raw: dict[str, Any], key: str, ctx: str) -> int:
+    val = raw.get(key)
+    if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+        raise ValueError(f"{ctx}: '{key}' must be a non-negative integer")
+    return val
+
+
+def load_review_grader_spec(
+    task: ReviewTaskMeta, evals_root: pathlib.Path | None = None
+) -> ReviewGraderSpec:
+    if task.variant not in VALID_REVIEW_VARIANTS:
+        raise ValueError(f"{task.task_id}: invalid variant '{task.variant}'")
+    spec_path = task.task_dir / "pair_spec.json"
+    if not spec_path.is_file():
+        raise FileNotFoundError(f"Pair spec not found for {task.task_id}: {spec_path}")
+    ctx = f"{spec_path.as_posix()}[{task.variant}]"
+    raw_pair = _load_json_object(spec_path)
+    raw = raw_pair.get(task.variant)
+    if not isinstance(raw, dict):
+        raise ValueError(f"{ctx}: missing variant spec")
+
+    status = _require_non_empty_str(raw, "expected_status", ctx)
+    if status not in VALID_REVIEW_STATUSES:
+        raise ValueError(f"{ctx}: invalid expected_status '{status}'")
+    min_b = _require_non_neg_int(raw, "min_blocking", ctx)
+    max_b = _require_non_neg_int(raw, "max_blocking", ctx)
+    if min_b > max_b:
+        raise ValueError(f"{ctx}: min_blocking ({min_b}) > max_blocking ({max_b})")
+
+    default_ref = f"reference_review_{task.variant}.md"
+    ref_path = _resolve_artifact_path(
+        raw, "reference_review_report", default_ref, task.task_dir, ctx
+    )
+    if evals_root is not None and not ref_path.is_relative_to(evals_root.resolve()):
+        raise ValueError(f"{ctx}: reference_review_report escapes evals_root")
+
+    return ReviewGraderSpec(
+        expected_status=status,
+        min_blocking=min_b,
+        max_blocking=max_b,
+        planted_shortcuts=_parse_planted_shortcuts(raw.get("planted_shortcuts"), ctx),
+        clean_evidence_tokens=_require_str_tuple(raw, "clean_evidence_tokens", ctx)
+        if "clean_evidence_tokens" in raw
+        else (),
+        formal_required_tokens=_require_str_tuple(raw, "formal_required_tokens", ctx)
+        if "formal_required_tokens" in raw
+        else (),
+        forbidden_clean_defect_tokens=_require_str_tuple(raw, "forbidden_clean_defect_tokens", ctx)
+        if "forbidden_clean_defect_tokens" in raw
+        else (),
+        reference_review_report=ref_path,
+    )
+
+
+def _write_staged_gap_check(
+    out_dir: pathlib.Path, task: ReviewTaskMeta, crate_name: str, spot: str
+) -> None:
+    if task.variant == "flawed":
+        payload = {
+            "spot": spot,
+            "crate": crate_name,
+            "test_bin": f"{spot}_verifier",
+            "baseline_green": True,
+            "cases": 32,
+            "mutants": [
+                {"id": "M01_smoke_panic", "status": "killed", "killed_by": f"{spot}_verifier"},
+            ],
+            "summary": {"killed": 1, "total": 1, "gaps": 0, "non_kills": 0},
+        }
+    else:
+        payload = {
+            "spot": spot,
+            "crate": crate_name,
+            "test_bin": f"{spot}_verifier",
+            "baseline_green": True,
+            "cases": 64,
+            "mutants": [
+                {"id": "M01_boundary_edge", "status": "killed", "killed_by": f"{spot}_verifier"},
+                {"id": "M02_error_guard", "status": "killed", "killed_by": f"{spot}_verifier"},
+                {"id": "M03_state_transition", "status": "killed", "killed_by": f"{spot}_verifier"},
+            ],
+            "summary": {"killed": 3, "total": 3, "gaps": 0, "non_kills": 0},
+        }
+    (out_dir / f"gap_check_{task.slug}.json").write_text(
+        json.dumps(payload, indent=2) + "\n", encoding="utf-8"
+    )
+
+
+def materialize_review_workspace(
+    task: ReviewTaskMeta, evals_root: pathlib.Path, out_dir: pathlib.Path
+) -> tuple[pathlib.Path, str, pathlib.Path, pathlib.Path]:
+    resolved_root = evals_root.resolve()
+    resolved_out = out_dir.resolve()
+    build_seed_repo.rmtree_safe(resolved_out)
+    (resolved_out / "tests").mkdir(parents=True, exist_ok=True)
+
+    seed_tasks = task_schema.discover_tasks(resolved_root)
+    if task.seed_task_id not in seed_tasks:
+        raise ValueError(f"{task.task_id}: unknown seed_task_id '{task.seed_task_id}'")
+    seed_task = seed_tasks[task.seed_task_id]
+    seed_repo = build_seed_repo.build_task_seed_repo(task.seed_task_id, resolved_out / "seed_repo")
+    head_sha = build_seed_repo._git_stdout(seed_repo, "rev-parse", "HEAD")
+
+    crate_dir = (seed_repo / seed_task.repo_crate_rel).resolve()
+    crate_name, edition = _read_crate_package_meta(crate_dir)
+    (resolved_out / "Cargo.toml").write_text(
+        f'[package]\nname = "review-eval-{task.slug}"\nversion = "0.1.0"\nedition = "{edition}"\n\n'
+        f'[dependencies]\n{crate_name} = {{ path = "{crate_dir.as_posix()}" }}\n\n'
+        '[dev-dependencies]\nproptest = "1"\n',
+        encoding="utf-8",
+    )
+
+    spot = task.slug.replace("-", "_")
+    verifier_path = resolved_out / "tests" / f"{spot}_verifier.rs"
+    explore_path = resolved_out / f"explore-report-{task.slug}.md"
+    shutil.copyfile(task.verifier_path, verifier_path)
+    shutil.copyfile(task.explore_report_path, explore_path)
+    _write_staged_gap_check(resolved_out, task, crate_name, spot)
+    return seed_repo, head_sha, verifier_path, explore_path

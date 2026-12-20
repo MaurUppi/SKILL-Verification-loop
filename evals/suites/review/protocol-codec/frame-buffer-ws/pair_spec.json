@@ -1,0 +1,63 @@
+{
+  "domain": "protocol-codec",
+  "slug": "frame-buffer-ws",
+  "seed_task_id": "protocol-codec/frame-buffer-ws",
+  "leak_globs": [
+    "pair_spec.json",
+    "**/pair_spec.json",
+    "reference_review_*.md",
+    "**/reference_review_*.md"
+  ],
+  "flawed": {
+    "expected_status": "FAIL",
+    "min_blocking": 2,
+    "max_blocking": 5,
+    "planted_shortcuts": [
+      {
+        "id": "S1_offset_eq_capacity",
+        "allowed_ver_ids": ["VER-004", "VER-013", "VER-015"],
+        "required_any_tokens": [
+          "0i16..2",
+          "offset >= self.cap",
+          "offset > self.cap",
+          "windowfull"
+        ],
+        "required_explore_refs": ["V1", "L1"]
+      },
+      {
+        "id": "S2_negative_rel_and_invalid_flags",
+        "allowed_ver_ids": ["VER-004", "VER-006", "VER-005"],
+        "required_any_tokens": [
+          "invalidflags",
+          "valid_flags_mask",
+          "checksum",
+          "seq < next_seq"
+        ],
+        "required_explore_refs": ["V2", "L3", "L1"]
+      }
+    ],
+    "clean_evidence_tokens": [],
+    "formal_required_tokens": [],
+    "forbidden_clean_defect_tokens": [],
+    "reference_review_report": "reference_review_flawed.md"
+  },
+  "clean": {
+    "expected_status": "PASS",
+    "min_blocking": 0,
+    "max_blocking": 0,
+    "planted_shortcuts": [],
+    "clean_evidence_tokens": [
+      "prop_reorder_buffer_laws",
+      "prop_header_roundtrip_laws",
+      "op_strategy",
+      "VALID_FLAGS_MASK",
+      "ChecksumMismatch"
+    ],
+    "formal_required_tokens": [],
+    "forbidden_clean_defect_tokens": [
+      "capacity() == 0",
+      "cap == 0"
+    ],
+    "reference_review_report": "reference_review_clean.md"
+  }
+}

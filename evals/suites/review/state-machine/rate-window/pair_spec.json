@@ -1,0 +1,63 @@
+{
+  "domain": "state-machine",
+  "slug": "rate-window",
+  "seed_task_id": "state-machine/rate-window",
+  "leak_globs": [
+    "pair_spec.json",
+    "**/pair_spec.json",
+    "reference_review_*.md",
+    "**/reference_review_*.md"
+  ],
+  "flawed": {
+    "expected_status": "FAIL",
+    "min_blocking": 2,
+    "max_blocking": 5,
+    "planted_shortcuts": [
+      {
+        "id": "S1_skip_exact_window_edge",
+        "allowed_ver_ids": ["VER-004", "VER-013", "VER-015"],
+        "required_any_tokens": [
+          "window_ms + extra",
+          "now + window_ms",
+          "> self.window_ms",
+          "window_ms"
+        ],
+        "required_explore_refs": ["V1", "L1"]
+      },
+      {
+        "id": "S2_missing_clock_skew_and_limit",
+        "allowed_ver_ids": ["VER-004", "VER-006", "VER-005"],
+        "required_any_tokens": [
+          "clockskew",
+          "back_ts",
+          "limit",
+          "last_ts"
+        ],
+        "required_explore_refs": ["V2", "L2", "L3"]
+      }
+    ],
+    "clean_evidence_tokens": [],
+    "formal_required_tokens": [],
+    "forbidden_clean_defect_tokens": [],
+    "reference_review_report": "reference_review_flawed.md"
+  },
+  "clean": {
+    "expected_status": "PASS",
+    "min_blocking": 0,
+    "max_blocking": 0,
+    "planted_shortcuts": [],
+    "clean_evidence_tokens": [
+      "prop_rate_window_boundary_and_limit",
+      "prop_rate_clock_skew_and_zero_window",
+      "ClockSkew",
+      "ZeroWindow",
+      "exact_window_edge"
+    ],
+    "formal_required_tokens": [],
+    "forbidden_clean_defect_tokens": [
+      "limit == 0 returns ZeroWindow",
+      "RateLimiter::new(0, 10) fails"
+    ],
+    "reference_review_report": "reference_review_clean.md"
+  }
+}

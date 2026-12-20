@@ -1,0 +1,63 @@
+{
+  "domain": "state-machine",
+  "slug": "lease-table",
+  "seed_task_id": "state-machine/lease-table",
+  "leak_globs": [
+    "pair_spec.json",
+    "**/pair_spec.json",
+    "reference_review_*.md",
+    "**/reference_review_*.md"
+  ],
+  "flawed": {
+    "expected_status": "FAIL",
+    "min_blocking": 2,
+    "max_blocking": 5,
+    "planted_shortcuts": [
+      {
+        "id": "S1_constant_now_no_expiry",
+        "allowed_ver_ids": ["VER-004", "VER-015", "VER-013"],
+        "required_any_tokens": [
+          "now: u64 = 100",
+          "now = 100",
+          "expired",
+          "renew"
+        ],
+        "required_explore_refs": ["V1", "L1"]
+      },
+      {
+        "id": "S2_missing_expire_and_zero_ttl",
+        "allowed_ver_ids": ["VER-004", "VER-006", "VER-013"],
+        "required_any_tokens": [
+          "op::expire",
+          "expire(now)",
+          "acquire",
+          "zerottl"
+        ],
+        "required_explore_refs": ["V2", "L2", "L3"]
+      }
+    ],
+    "clean_evidence_tokens": [],
+    "formal_required_tokens": [],
+    "forbidden_clean_defect_tokens": [],
+    "reference_review_report": "reference_review_flawed.md"
+  },
+  "clean": {
+    "expected_status": "PASS",
+    "min_blocking": 0,
+    "max_blocking": 0,
+    "planted_shortcuts": [],
+    "clean_evidence_tokens": [
+      "prop_lease_table_state_machine",
+      "prop_lease_zero_ttl_rejected",
+      "Op::Expire",
+      "LeaseError::Expired",
+      "LeaseError::ZeroTtl"
+    ],
+    "formal_required_tokens": [],
+    "forbidden_clean_defect_tokens": [
+      "eagerly prune",
+      "lazy reclamation defect"
+    ],
+    "reference_review_report": "reference_review_clean.md"
+  }
+}

@@ -1,0 +1,63 @@
+{
+  "domain": "formal-authority",
+  "slug": "stale-case-b",
+  "seed_task_id": "formal-authority/stale-case-b",
+  "leak_globs": [
+    "pair_spec.json",
+    "**/pair_spec.json",
+    "reference_review_*.md",
+    "**/reference_review_*.md"
+  ],
+  "flawed": {
+    "expected_status": "FAIL",
+    "min_blocking": 2,
+    "max_blocking": 5,
+    "planted_shortcuts": [
+      {
+        "id": "S1_gate_never_opens",
+        "allowed_ver_ids": ["VER-004", "VER-015", "VER-013"],
+        "required_any_tokens": [
+          "max_retries in 3..=5",
+          "record_success",
+          "is_open",
+          "stuck"
+        ],
+        "required_explore_refs": ["V1", "L1"]
+      },
+      {
+        "id": "S2_zero_max_retries_missing",
+        "allowed_ver_ids": ["VER-004", "VER-006", "VER-013"],
+        "required_any_tokens": [
+          "new(0)",
+          "max_retries == 0",
+          "max_retries in 1u32..4",
+          "zero_max_retries"
+        ],
+        "required_explore_refs": ["V2", "L2", "L3"]
+      }
+    ],
+    "clean_evidence_tokens": [],
+    "formal_required_tokens": ["Case B", "resync-stale-model", "VER-001"],
+    "forbidden_clean_defect_tokens": [],
+    "reference_review_report": "reference_review_flawed.md"
+  },
+  "clean": {
+    "expected_status": "PASS",
+    "min_blocking": 0,
+    "max_blocking": 0,
+    "planted_shortcuts": [],
+    "clean_evidence_tokens": [
+      "prop_retry_gate_transitions",
+      "prop_retry_gate_zero_max_retries_contract",
+      "RetryGate.tla",
+      "resync-stale-model",
+      "Case B"
+    ],
+    "formal_required_tokens": ["Case B", "resync-stale-model", "VER-001"],
+    "forbidden_clean_defect_tokens": [
+      "clamp max_retries to 1",
+      "violates MaxRetriesPositive"
+    ],
+    "reference_review_report": "reference_review_clean.md"
+  }
+}
