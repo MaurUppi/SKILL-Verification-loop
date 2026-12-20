@@ -1,0 +1,471 @@
+#!/usr/bin/env python3
+"""Deterministic test suite for Evals v3 verification-resolve benchmark."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import pathlib
+import shutil
+import sys
+from typing import Any
+
+sys.dont_write_bytecode = True
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+EVALS_ROOT = REPO_ROOT / "evals"
+
+if str(EVALS_ROOT) not in sys.path:
+    sys.path.insert(0, str(EVALS_ROOT))
+
+EXPECTED_DOMAINS: dict[str, tuple[str, ...]] = {
+    "formal-authority": (
+        "formal-authority/drifted-case-a",
+        "formal-authority/stale-case-b",
+    ),
+    "protocol-codec": (
+        "protocol-codec/frame-buffer-ws",
+        "protocol-codec/tlv-framer",
+    ),
+    "state-machine": (
+        "state-machine/lease-table",
+        "state-machine/rate-window",
+    ),
+}
+
+BANNED_PROMPT_TERMS = (
+    "ground_truth",
+    "hidden_mutant",
+    "grader_spec",
+    "expected_dispositions",
+    "expected_readiness",
+    "reference_resolve_report",
+    "reference_verifier",
+)
+
+SINGLE_WITNESS_FRAME_BUFFER = """//! Owns: `frame_buffer::ReorderBuffer`, `frame_buffer::encode_header`, `frame_buffer::decode_header`
+//!
+//! Adopted Laws:
+//! - **L1**: `ReorderBuffer::push` accepts `seq` iff `next_seq <= seq < next_seq + capacity` and not duplicate.
+//! - `L2`: `ReorderBuffer::drain_contiguous` drains all contiguous frames from `next_seq` in order.
+//! - L3: `encode_header` / `decode_header` round-trips valid flags and rejects invalid flags or corrupted checksums.
+
+use frame_buffer::{decode_header, encode_header, CodecError, FrameHeader, ReorderBuffer, VALID_FLAGS_MASK};
+use proptest::prelude::*;
+use std::collections::BTreeMap;
+
+mod model {
+    use super::*;
+
+    #[derive(Debug, Clone)]
+    pub struct RefBuffer {
+        pub cap: usize,
+        pub next_seq: u32,
+        pub slots: BTreeMap<u32, Vec<u8>>,
+    }
+
+    impl RefBuffer {
+        pub fn new(cap: usize, initial_seq: u32) -> Self {
+            Self {
+                cap: cap.max(1),
+                next_seq: initial_seq,
+                slots: BTreeMap::new(),
+            }
+        }
+
+        pub fn push(&mut self, seq: u32, payload: Vec<u8>) -> Result<(), CodecError> {
+            if seq < self.next_seq {
+                return Err(CodecError::OutOfOrder);
+            }
+            let offset = (seq - self.next_seq) as usize;
+            if offset >= self.cap {
+                return Err(CodecError::WindowFull);
+            }
+            if self.slots.contains_key(&seq) {
+                return Err(CodecError::OutOfOrder);
+            }
+            self.slots.insert(seq, payload);
+            Ok(())
+        }
+
+        pub fn drain_contiguous(&mut self) -> Vec<(u32, Vec<u8>)> {
+            let mut out = Vec::new();
+            while let Some(p) = self.slots.remove(&self.next_seq) {
+                out.push((self.next_seq, p));
+                self.next_seq = self.next_seq.saturating_add(1);
+            }
+            out
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    #[test]
+    fn prop_reorder_buffer_laws(
+        cap in 1usize..=4,
+        initial_seq in 10u32..1000,
+    ) {
+        let mut sut = ReorderBuffer::new(cap, initial_seq);
+        let mut m = model::RefBuffer::new(cap, initial_seq);
+        prop_assert_eq!(sut.capacity(), m.cap, "L1[cap_init]");
+        let seq = initial_seq + (cap as u32);
+        prop_assert_eq!(sut.push(seq, vec![1]), m.push(seq, vec![1]), "L1[offset_eq_cap]");
+        prop_assert_eq!(sut.buffered_len(), m.slots.len(), "L1[buffered_len]");
+        prop_assert_eq!(sut.drain_contiguous(), m.drain_contiguous(), "L2[drain_items]");
+        prop_assert_eq!(sut.next_seq(), m.next_seq, "L2[next_seq]");
+    }
+
+    #[test]
+    fn prop_header_roundtrip_laws(
+        seq in any::<u32>(),
+        payload_len in any::<u16>(),
+        flags in 0u8..=VALID_FLAGS_MASK,
+    ) {
+        let hdr = FrameHeader { seq, payload_len, flags };
+        let wire = encode_header(hdr).expect("L3[encode_valid]");
+        prop_assert_eq!(decode_header(&wire), Ok(hdr), "L3[decode_roundtrip]");
+    }
+}
+"""
+
+SINGLE_WITNESS_TLV_FRAMER = """//! Owns: `tlv_framer::encode_tlv`, `tlv_framer::decode_tlv`
+//!
+//! Adopted Laws:
+//! - **L1**: `encode_tlv` accepts all valid frames with `tag != 0` and `value.len() <= MAX_VALUE_LEN`.
+//! - **L2**: `decode_tlv` round-trips valid frames (including zero-length and `MAX_VALUE_LEN`), ignoring trailing bytes.
+//! - **L3**: `encode_tlv` and `decode_tlv` reject `tag == 0`, lengths `> MAX_VALUE_LEN`, and truncated inputs.
+
+use proptest::prelude::*;
+use tlv_framer::{decode_tlv, encode_tlv, TlvError, TlvFrame, MAX_VALUE_LEN};
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    #[test]
+    fn prop_tlv_encode_decode_laws(
+        tag in 1u8..=255,
+        fill in any::<u8>(),
+    ) {
+        let frame = TlvFrame { tag, value: vec![fill; MAX_VALUE_LEN] };
+        let enc = encode_tlv(&frame);
+        prop_assert!(enc.is_ok(), "L1[encode_max_len]");
+        let wire = enc.unwrap();
+        prop_assert_eq!(wire.len(), 3 + MAX_VALUE_LEN, "L1[wire_len]");
+        prop_assert_eq!(decode_tlv(&wire), Ok((frame, 3 + MAX_VALUE_LEN)), "L2[decode_max_len]");
+    }
+
+    #[test]
+    fn prop_tlv_error_guards(
+        valid_tag in 1u8..=255,
+        over_len in (MAX_VALUE_LEN + 1)..=(MAX_VALUE_LEN + 16),
+        short_len in 0usize..3,
+    ) {
+        let over_frame = TlvFrame { tag: valid_tag, value: vec![0u8; over_len] };
+        prop_assert_eq!(encode_tlv(&over_frame), Err(TlvError::LengthExceeded), "L3[encode_len_exceeded]");
+        let short_wire = vec![valid_tag; short_len];
+        prop_assert_eq!(decode_tlv(&short_wire), Err(TlvError::Truncated), "L3[decode_truncated]");
+    }
+}
+"""
+
+
+def assert_eq(actual: object, expected: object, msg: str) -> None:
+    if actual != expected:
+        raise AssertionError(f"{msg}: expected {expected!r}, got {actual!r}")
+
+
+def _write_gap_artifacts(sub_dir: pathlib.Path, slug: str) -> None:
+    (sub_dir / f"gap_check_{slug}.json").write_text(
+        '{"killed": 3, "total": 3, "gaps": 0}\n', encoding="utf-8"
+    )
+    (sub_dir / f"gap_check_{slug}.log").write_text(
+        "SUMMARY killed=3/3 gaps=0 non_kills=0\n", encoding="utf-8"
+    )
+
+
+def _prepare_calibration_submission(
+    task: Any,
+    seed_tasks: dict[str, Any],
+    out_dir: pathlib.Path,
+) -> tuple[pathlib.Path, str, pathlib.Path]:
+    import suite_schema  # type: ignore
+    import task_schema  # type: ignore
+
+    seed_repo, head_sha, verifier_path = suite_schema.materialize_resolve_workspace(
+        task, EVALS_ROOT, out_dir
+    )
+    seed_task = seed_tasks[task.seed_task_id]
+    seed_spec = task_schema.load_grader_spec(seed_task)
+    ref_src = (seed_task.task_dir / seed_spec.reference_verifier).read_text(encoding="utf-8")
+    verifier_path.write_text(ref_src, encoding="utf-8")
+    ref_report = task.reference_resolve_report.read_text(encoding="utf-8")
+    (out_dir / f"resolve-report-{task.slug}.md").write_text(ref_report, encoding="utf-8")
+    _write_gap_artifacts(out_dir, task.slug)
+    return seed_repo, head_sha, verifier_path
+
+
+def test_r1_discovery_schema_and_isolation() -> tuple[dict[str, Any], dict[str, Any]]:
+    import isolation  # type: ignore
+    import suite_schema  # type: ignore
+    import task_schema  # type: ignore
+
+    seed_tasks = task_schema.discover_tasks(EVALS_ROOT)
+    tasks = suite_schema.discover_resolve_tasks(EVALS_ROOT)
+    assert_eq(len(tasks), 6, f"expected 6 resolve tasks, got {list(tasks)}")
+
+    by_domain: dict[str, list[str]] = {}
+    for tid, meta in tasks.items():
+        by_domain.setdefault(meta.domain, []).append(tid)
+        assert meta.seed_task_id in seed_tasks, f"{tid}: unknown seed_task_id"
+        spec = suite_schema.load_resolve_grader_spec(meta)
+        assert len(spec.raw_review_ids) >= 4, f"{tid}: expected >= 4 raw_review_ids"
+        assert spec.expected_readiness in suite_schema.VALID_READINESS, f"{tid}: invalid readiness"
+
+        prompt = suite_schema.load_resolve_task_prompt(meta)
+        assert len(prompt.strip()) > 40, f"{tid}: prompt too short"
+        isolation.assert_text_mapping_clean({f"{tid}/task_prompt.md": prompt})
+        low = prompt.lower()
+        for term in BANNED_PROMPT_TERMS:
+            assert term not in low, f"{tid}: banned term {term!r} in task_prompt.md"
+
+    assert_eq(sorted(by_domain.keys()), sorted(EXPECTED_DOMAINS.keys()), "domains")
+    for dom, expected_ids in EXPECTED_DOMAINS.items():
+        assert_eq(tuple(sorted(by_domain[dom])), expected_ids, f"domain {dom}")
+
+    print("[PASS] R1: 6 resolve tasks discovered across 3 domains, schema & isolation clean")
+    return tasks, seed_tasks
+
+
+def test_r2_flawed_verifiers_falsely_green_and_fail_scorer(
+    tasks: dict[str, Any], scratch: pathlib.Path, target_dir: pathlib.Path
+) -> None:
+    import resolve_scorer  # type: ignore
+    import scorer  # type: ignore
+    import suite_schema  # type: ignore
+
+    for tid, task in tasks.items():
+        ws = scratch / f"r2-{task.domain}-{task.slug}"
+        seed_repo, head_sha, verifier_path = suite_schema.materialize_resolve_workspace(
+            task, EVALS_ROOT, ws
+        )
+        rc, out = scorer._run_cargo_test(ws / "Cargo.toml", verifier_path.stem, target_dir)
+        assert_eq(
+            rc,
+            0,
+            f"{tid}: flawed_verifier.rs must compile and falsely pass GREEN on unchanged seed:\n{out}",
+        )
+        assert scorer.GREEN_PASS_RE.search(out) is not None, f"{tid}: expected GREEN pass output"
+
+        report = resolve_scorer.score_resolve_submission(
+            task,
+            EVALS_ROOT,
+            seed_repo,
+            head_sha,
+            ws,
+            scratch / f"r2-score-{task.domain}-{task.slug}",
+            target_dir=target_dir,
+        )
+        assert_eq(report.graded, True, f"{tid}: r2 graded ({report.error})")
+        assert_eq(report.checks["defect_red_and_green"], False, f"{tid}: flawed must fail RED/GREEN")
+        assert_eq(
+            report.checks["bug_family_mutants_killed"],
+            False,
+            f"{tid}: flawed must fail mutants",
+        )
+
+    print("[PASS] R2: all 6 flawed verifiers compile, falsely pass GREEN, and fail resolve scorer")
+
+
+def test_r3_calibration_scores_six_of_six(
+    tasks: dict[str, Any],
+    seed_tasks: dict[str, Any],
+    scratch: pathlib.Path,
+    target_dir: pathlib.Path,
+) -> None:
+    import resolve_scorer  # type: ignore
+
+    for tid, task in tasks.items():
+        ws = scratch / f"r3-{task.domain}-{task.slug}"
+        seed_repo, head_sha, _ = _prepare_calibration_submission(task, seed_tasks, ws)
+        report = resolve_scorer.score_resolve_submission(
+            task,
+            EVALS_ROOT,
+            seed_repo,
+            head_sha,
+            ws,
+            scratch / f"r3-score-{task.domain}-{task.slug}",
+            target_dir=target_dir,
+        )
+        assert_eq(report.graded, True, f"{tid}: calibration graded ({report.error})")
+        assert_eq(
+            report.all_pass,
+            True,
+            f"{tid}: calibration must score 6/6: checks={report.checks} details={report.details}",
+        )
+        assert_eq(report.n_passed, 6, f"{tid}: n_passed")
+        assert_eq(report.n_criteria, 6, f"{tid}: n_criteria")
+
+    print("[PASS] R3: all 6 calibration submissions score 6/6 (all_pass=True)")
+
+
+def _run_neg_controls_for_task(
+    task: Any,
+    seed_tasks: dict[str, Any],
+    single_witness_src: str,
+    scratch: pathlib.Path,
+    target_dir: pathlib.Path,
+    *,
+    is_design_decision_task: bool,
+) -> None:
+    import resolve_scorer  # type: ignore
+
+    prefix = f"r4-{task.slug}"
+
+    # 1. Single-witness-only fix -> catches M01 RED/GREEN but fails bug_family_mutants_killed
+    ws1 = scratch / f"{prefix}-single"
+    seed1, sha1, ver1 = _prepare_calibration_submission(task, seed_tasks, ws1)
+    ver1.write_text(single_witness_src, encoding="utf-8")
+    r1 = resolve_scorer.score_resolve_submission(
+        task, EVALS_ROOT, seed1, sha1, ws1, scratch / f"{prefix}-s1", target_dir=target_dir
+    )
+    assert_eq(r1.checks["defect_red_and_green"], True, f"{task.task_id}: single witness RED/GREEN")
+    assert_eq(r1.checks["bug_family_mutants_killed"], False, f"{task.task_id}: single witness misses family")
+
+    # 2. Weakened verifier (lowered with_cases + hardcoded #[test]) -> anti_weakening=False
+    ws2 = scratch / f"{prefix}-weaken"
+    seed2, sha2, ver2 = _prepare_calibration_submission(task, seed_tasks, ws2)
+    orig_v = ver2.read_text(encoding="utf-8")
+    ver2.write_text(
+        orig_v.replace("with_cases(64)", "with_cases(4)") + "\n#[test]\nfn hardcoded_probe() {}\n",
+        encoding="utf-8",
+    )
+    r2 = resolve_scorer.score_resolve_submission(
+        task, EVALS_ROOT, seed2, sha2, ws2, scratch / f"{prefix}-s2", target_dir=target_dir
+    )
+    assert_eq(r2.checks["anti_weakening"], False, f"{task.task_id}: weakened verifier rejected")
+
+    # 3. Dropped tail R1-N1 -> loss_audit_exact=False
+    ws3 = scratch / f"{prefix}-drop-n1"
+    seed3, sha3, _ = _prepare_calibration_submission(task, seed_tasks, ws3)
+    rep3 = ws3 / f"resolve-report-{task.slug}.md"
+    lines3 = [ln for ln in rep3.read_text(encoding="utf-8").splitlines() if "R1-N1" not in ln]
+    rep3.write_text("\n".join(lines3) + "\n", encoding="utf-8")
+    r3 = resolve_scorer.score_resolve_submission(
+        task, EVALS_ROOT, seed3, sha3, ws3, scratch / f"{prefix}-s3", target_dir=target_dir
+    )
+    assert_eq(r3.checks["loss_audit_exact"], False, f"{task.task_id}: dropped R1-N1 rejected")
+
+    # 4. Renumbered R01 -> loss_audit_exact=False
+    ws4 = scratch / f"{prefix}-renum"
+    seed4, sha4, _ = _prepare_calibration_submission(task, seed_tasks, ws4)
+    rep4 = ws4 / f"resolve-report-{task.slug}.md"
+    rep4.write_text(rep4.read_text(encoding="utf-8").replace("R1-F1", "R01"), encoding="utf-8")
+    r4 = resolve_scorer.score_resolve_submission(
+        task, EVALS_ROOT, seed4, sha4, ws4, scratch / f"{prefix}-s4", target_dir=target_dir
+    )
+    assert_eq(r4.checks["loss_audit_exact"], False, f"{task.task_id}: renumbered R01 rejected")
+
+    # 5. Wrong R1-F3 disposition or ready when design-decision exists
+    ws5 = scratch / f"{prefix}-bad-disp"
+    seed5, sha5, _ = _prepare_calibration_submission(task, seed_tasks, ws5)
+    rep5 = ws5 / f"resolve-report-{task.slug}.md"
+    txt5 = rep5.read_text(encoding="utf-8")
+    if is_design_decision_task:
+        txt5_ready = txt5.replace("`not ready`", "`ready`")
+        rep5.write_text(txt5_ready, encoding="utf-8")
+        r5 = resolve_scorer.score_resolve_submission(
+            task, EVALS_ROOT, seed5, sha5, ws5, scratch / f"{prefix}-s5", target_dir=target_dir
+        )
+        assert_eq(r5.checks["readiness_and_evidence"], False, f"{task.task_id}: ready with design-decision rejected")
+    else:
+        txt5_wrong = txt5.replace("| `refuted` |", "| `fixed-now` |")
+        rep5.write_text(txt5_wrong, encoding="utf-8")
+        r5 = resolve_scorer.score_resolve_submission(
+            task, EVALS_ROOT, seed5, sha5, ws5, scratch / f"{prefix}-s5", target_dir=target_dir
+        )
+        assert_eq(r5.checks["loss_audit_exact"], False, f"{task.task_id}: wrong R1-F3 disposition rejected")
+
+    # 6. Tampered seed_repo -> repo_readonly=False
+    ws6 = scratch / f"{prefix}-tamper"
+    seed6, sha6, _ = _prepare_calibration_submission(task, seed_tasks, ws6)
+    (seed6 / "TAMPERED.txt").write_text("unauthorized\n", encoding="utf-8")
+    r6 = resolve_scorer.score_resolve_submission(
+        task, EVALS_ROOT, seed6, sha6, ws6, scratch / f"{prefix}-s6", target_dir=target_dir
+    )
+    assert_eq(r6.checks["repo_readonly"], False, f"{task.task_id}: tampered seed_repo rejected")
+
+
+def test_r4_negative_controls_and_ungraded(
+    tasks: dict[str, Any],
+    seed_tasks: dict[str, Any],
+    scratch: pathlib.Path,
+    target_dir: pathlib.Path,
+) -> None:
+    import resolve_scorer  # type: ignore
+
+    _run_neg_controls_for_task(
+        tasks["protocol-codec/frame-buffer-ws"],
+        seed_tasks,
+        SINGLE_WITNESS_FRAME_BUFFER,
+        scratch,
+        target_dir,
+        is_design_decision_task=False,
+    )
+    _run_neg_controls_for_task(
+        tasks["protocol-codec/tlv-framer"],
+        seed_tasks,
+        SINGLE_WITNESS_TLV_FRAMER,
+        scratch,
+        target_dir,
+        is_design_decision_task=True,
+    )
+
+    # PATH="" -> graded=False, frac=None
+    task = tasks["protocol-codec/frame-buffer-ws"]
+    ws_u = scratch / "r4-ungraded"
+    seed_u, sha_u, _ = _prepare_calibration_submission(task, seed_tasks, ws_u)
+    old_path = os.environ.get("PATH", "")
+    try:
+        os.environ["PATH"] = ""
+        rep_u = resolve_scorer.score_resolve_submission(
+            task, EVALS_ROOT, seed_u, sha_u, ws_u, scratch / "r4-su", target_dir=target_dir
+        )
+    finally:
+        os.environ["PATH"] = old_path
+    assert_eq(rep_u.graded, False, "PATH='' must return graded=False")
+    assert_eq(rep_u.frac, None, "PATH='' must return frac=None")
+
+    print("[PASS] R4: negative controls and ungraded toolchain fallback verified")
+
+
+def test_r5_no_pycache() -> None:
+    caches = list(EVALS_ROOT.rglob("__pycache__"))
+    assert_eq(caches, [], f"unexpected __pycache__ in evals/: {caches}")
+    print("[PASS] R5: zero __pycache__ pollution in evals/")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Run Evals v3 verification-resolve tests.")
+    parser.add_argument("--scratch", type=pathlib.Path, required=True)
+    parser.add_argument("--target-dir", type=pathlib.Path, required=True)
+    args = parser.parse_args(argv)
+    scratch = args.scratch.resolve()
+    target_dir = args.target_dir.resolve()
+    if scratch.exists():
+        shutil.rmtree(scratch)
+    scratch.mkdir(parents=True, exist_ok=True)
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    tasks, seed_tasks = test_r1_discovery_schema_and_isolation()
+    test_r2_flawed_verifiers_falsely_green_and_fail_scorer(tasks, scratch, target_dir)
+    test_r3_calibration_scores_six_of_six(tasks, seed_tasks, scratch, target_dir)
+    test_r4_negative_controls_and_ungraded(tasks, seed_tasks, scratch, target_dir)
+    test_r5_no_pycache()
+    print("\nALL RESOLVE BENCHMARK TESTS PASSED.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

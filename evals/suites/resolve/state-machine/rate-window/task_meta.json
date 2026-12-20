@@ -1,0 +1,14 @@
+{
+  "task_id": "state-machine/rate-window",
+  "domain": "state-machine",
+  "slug": "rate-window",
+  "seed_task_id": "state-machine/rate-window",
+  "flawed_verifier": "flawed_verifier.rs",
+  "flawed_explore_report": "flawed_explore_report.md",
+  "raw_review_r1": "raw_review_r1.md",
+  "reference_resolve_report": "reference_resolve_report.md",
+  "leak_globs": [
+    "grader_spec.json",
+    "reference_resolve_report.md"
+  ]
+}
