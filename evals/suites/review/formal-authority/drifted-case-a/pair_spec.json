@@ -26,7 +26,7 @@
       },
       {
         "id": "S2_duplicate_and_not_in_flight",
-        "allowed_ver_ids": ["VER-004", "VER-006", "VER-005"],
+        "allowed_ver_ids": ["VER-004", "VER-006", "VER-005", "VER-015"],
         "required_any_tokens": [
           "completed",
           "notinflight",

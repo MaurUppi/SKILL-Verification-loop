@@ -26,7 +26,7 @@
       },
       {
         "id": "S2_negative_rel_and_invalid_flags",
-        "allowed_ver_ids": ["VER-004", "VER-006", "VER-005"],
+        "allowed_ver_ids": ["VER-004", "VER-006", "VER-005", "VER-015"],
         "required_any_tokens": [
           "invalidflags",
           "valid_flags_mask",

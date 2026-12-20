@@ -26,7 +26,7 @@
       },
       {
         "id": "S2_zero_max_retries_missing",
-        "allowed_ver_ids": ["VER-004", "VER-006", "VER-013"],
+        "allowed_ver_ids": ["VER-004", "VER-006", "VER-013", "VER-015"],
         "required_any_tokens": [
           "new(0)",
           "max_retries == 0",

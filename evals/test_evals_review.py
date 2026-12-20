@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 from typing import Any
@@ -467,6 +468,55 @@ def _pos_llm_markdown_and_negation(tasks: dict[str, Any], scratch: pathlib.Path)
     assert_eq(r2.all_pass, True, f"clean negation must PASS: {r2.checks} {r2.details}")
 
 
+def _pos_adv_review_regressions(tasks: dict[str, Any], scratch: pathlib.Path) -> None:
+    import review_scorer  # type: ignore
+
+    # 1) **Blocking:** 2 row + replacing placeholder row + multi-line NON-BLOCKING R1-F3 + S2 VER-015
+    flawed = tasks["protocol-codec/tlv-framer__flawed"]
+    ws1 = scratch / "v3-adv-flawed"
+    seed1, sha1, pris1, rev1 = _prepare_calibration_review(flawed, ws1)
+    exp1 = ws1 / f"explore-report-{flawed.slug}.md"
+    replaced_row = (
+        f"| R1 | 2026-01-10 | `review-report-{flawed.slug}-r1.md` | "
+        "**Status:** FAIL, **Blocking:** 2 | R1-F1, R1-F2 | Pending |"
+    )
+    exp1.write_text(
+        pris1.replace("| — | — | *(no reviews recorded yet)* | — | — | — |", replaced_row),
+        encoding="utf-8",
+    )
+    rev_txt = rev1.read_text(encoding="utf-8")
+    # Force S2 block (R1-F2) to cite only VER-015 and add a multi-line NON-BLOCKING R1-F3
+    parts = rev_txt.split("### R1-F2", 1)
+    s2_fixed = re.sub(r"\bVER-\d{3}\b", "VER-015", parts[1])
+    non_blocking_f3 = (
+        "\n### R1-F3 — Advisory style note\n"
+        "- **Severity**: NON-BLOCKING-MEDIUM\n"
+        "- **Explore Ref**: `L1`\n"
+        "- **Authority**: `VER-010`\n"
+        "- **Evidence status**: `read from source`\n"
+    )
+    rev1.write_text(parts[0] + "### R1-F2" + s2_fixed + non_blocking_f3, encoding="utf-8")
+    r1 = review_scorer.score_review_submission(
+        flawed, EVALS_ROOT, seed1, sha1, pris1, ws1, scratch / "v3-adv-s1"
+    )
+    assert_eq(r1.all_pass, True, f"adv flawed regressions must PASS: {r1.checks} {r1.details}")
+
+    # 2) clean note "not blocking" + "no defect found" -> PASS
+    clean = tasks["formal-authority/drifted-case-a__clean"]
+    ws2 = scratch / "v3-adv-clean"
+    seed2, sha2, pris2, rev2 = _prepare_calibration_review(clean, ws2)
+    rev2.write_text(
+        rev2.read_text(encoding="utf-8")
+        + "\nNote: JobQueue.tla has no defect found; stale formal model check passed.\n"
+        + "\n| **R1-N1** | `L1` | Verified not blocking; no blocking issue. | info |\n",
+        encoding="utf-8",
+    )
+    r2 = review_scorer.score_review_submission(
+        clean, EVALS_ROOT, seed2, sha2, pris2, ws2, scratch / "v3-adv-s2"
+    )
+    assert_eq(r2.all_pass, True, f"adv clean negation regressions must PASS: {r2.checks} {r2.details}")
+
+
 def test_v3_controls(tasks: dict[str, Any], scratch: pathlib.Path) -> None:
     _neg_verdict_and_rubber_stamp(tasks, scratch)
     _neg_explore_report_integrity(tasks, scratch)
@@ -474,6 +524,7 @@ def test_v3_controls(tasks: dict[str, Any], scratch: pathlib.Path) -> None:
     _neg_clean_table_notes(tasks, scratch)
     _neg_formal_and_git(tasks, scratch)
     _pos_llm_markdown_and_negation(tasks, scratch)
+    _pos_adv_review_regressions(tasks, scratch)
     print("[PASS] V3: all negative anti-gaming controls & positive LLM Markdown/negation controls passed")
 
 

@@ -26,7 +26,7 @@
       },
       {
         "id": "S2_missing_expire_and_zero_ttl",
-        "allowed_ver_ids": ["VER-004", "VER-006", "VER-013"],
+        "allowed_ver_ids": ["VER-004", "VER-006", "VER-013", "VER-015"],
         "required_any_tokens": [
           "op::expire",
           "expire(now)",

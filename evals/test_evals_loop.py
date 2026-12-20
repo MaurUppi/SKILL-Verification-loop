@@ -388,21 +388,14 @@ def _assert_suite_validate_tree_and_cross_suite(
     )
     assert res_adapter.spec.prompts != rev_adapter.spec.prompts, "suite prompts must differ"
 
-    _assert_raises(
-        isolation.LeakError,
-        lambda: res_adapter.validate_tree({"skills/verification-resolve/docs/reference_resolve_report.md": "# x\n"}),
-        "resolve validate_tree must reject reference_resolve_report.md",
-    )
-    _assert_raises(
-        isolation.LeakError,
-        lambda: rev_adapter.validate_tree({"skills/verification-review/docs/pair_spec.json": "{}\n"}),
-        "review validate_tree must reject pair_spec.json",
-    )
-    _assert_raises(
-        isolation.LeakError,
-        lambda: rev_adapter.validate_tree({"skills/verification-review/docs/note.md": "planted_shortcuts leak\n"}),
-        "review validate_tree must reject REVIEW_LEAK_MARKERS",
-    )
+    for adapter, tree, msg in (
+        (res_adapter, {"skills/verification-resolve/docs/reference_resolve_report.md": "# x\n"}, "resolve leak glob"),
+        (rev_adapter, {"skills/verification-review/docs/pair_spec.json": "{}\n"}, "review leak glob"),
+        (rev_adapter, {"skills/verification-review/docs/note.md": "planted_shortcuts leak\n"}, "review leak marker"),
+        (res_adapter, {"skills/verification-resolve/docs/note.md": "expected_dispositions leak\n"}, "resolve expected_dispositions"),
+        (res_adapter, {"skills/verification-resolve/docs/note2.md": "extra_family_mutants leak\n"}, "resolve extra_family_mutants"),
+    ):
+        _assert_raises(isolation.LeakError, lambda a=adapter, t=tree: a.validate_tree(t), f"validate_tree must reject {msg}")
 
     res_tid = res_adapter.tasks("all")[0]
     rev_tid = rev_adapter.tasks("all")[0]

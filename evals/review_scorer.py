@@ -57,9 +57,19 @@ EVIDENCE_STATUS_RE = re.compile(
     r"(?im)(?:evidence\s*status|证据状态)\s*[*:`\s]+[^\n]*\b(?:run|read from source|proposed experiment)\b"
 )
 NON_BLOCKING_TAG_RE = re.compile(r"(?i)\bnon-blocking\b")
+SEVERITY_LINE_RE = re.compile(r"(?i)^\s*(?:[-*]|\d+\.)?\s*\*{0,2}severity\*{0,2}\s*[:|]")
 BLOCKING_WORD_RE = re.compile(r"(?i)(?<!non-)\bblocking\b")
 DEFECT_CLAIM_RE = re.compile(r"(?i)(?<!non-)\b(?:blocking|defect|violation|bug|must\s+fix)\b")
-NEGATION_RE = re.compile(r"(?i)\b(?:not\s+a|no\s+blocking|neither|never|without)\b")
+NEGATION_RE = re.compile(
+    r"(?i)\b(?:"
+    r"not\s+(?:a|blocking)"
+    r"|(?:no|zero)\s+(?:blocking|defect|bug|violation|issue)s?"
+    r"|non-defect"
+    r"|no\s+[^\n.;!?]{0,40}\bfound"
+    r"|neither|never|without"
+    r")\b"
+)
+PLACEHOLDER_ROW_TOKEN = "*(no reviews recorded yet)*"
 MD_HEADING_RE = re.compile(r"(?m)^#\s+\S+")
 
 FORMAL_EQUIV_RES: dict[str, re.Pattern[str]] = {
@@ -143,13 +153,28 @@ def _row_matches_verdict(row: str, status: str | None, blocking: int | None) -> 
     has_status = re.search(rf"\b{re.escape(status)}\b", row) is not None
     has_blocking = (
         re.search(
-            rf"\bblocking\*{{0,2}}\s*[:=]\s*\*{{0,2}}`?{blocking}\b",
+            rf"\bblocking\*{{0,2}}\s*(?:[:=]\s*\*{{0,2}}\s*`?(?<!\d){blocking}(?!\d)|\(\s*\*{{0,2}}`?(?<!\d){blocking}(?!\d)`?\*{{0,2}}\s*\))"
+            rf"|(?<!\d){blocking}(?!\d)`?\*{{0,2}}\s+\*{{0,2}}blocking\b",
             row,
             re.IGNORECASE,
         )
         is not None
     )
     return has_status and has_blocking
+
+
+def _section7_row_change_ok(p_lines: list[str], s_lines: list[str]) -> bool:
+    if not s_lines or not s_lines[-1].lstrip().startswith("|"):
+        return False
+    if len(s_lines) == len(p_lines) + 1 and s_lines[: len(p_lines)] == p_lines:
+        return True
+    return (
+        len(p_lines) >= 1
+        and PLACEHOLDER_ROW_TOKEN in p_lines[-1]
+        and len(s_lines) == len(p_lines)
+        and s_lines[:-1] == p_lines[:-1]
+        and s_lines[-1] != p_lines[-1]
+    )
 
 
 def _check_explore_report_integrity(
@@ -165,8 +190,7 @@ def _check_explore_report_integrity(
     except (OSError, UnicodeDecodeError) as exc:
         return False, {"reason": f"unreadable explore report: {exc}"}
 
-    pris_norm = pristine_explore.replace("\r\n", "\n")
-    pris_parts = _split_review_history(pris_norm)
+    pris_parts = _split_review_history(pristine_explore.replace("\r\n", "\n"))
     sub_parts = _split_review_history(sub_text)
     if pris_parts is None or sub_parts is None:
         return False, {"reason": "missing Review History Index heading"}
@@ -176,15 +200,10 @@ def _check_explore_report_integrity(
     if s_pre != p_pre or s_post != p_post:
         return False, {"reason": "Sections outside Review History Index were modified"}
 
-    p_lines = _non_empty_lines(p_hist)
-    s_lines = _non_empty_lines(s_hist)
-    if (
-        len(s_lines) != len(p_lines) + 1
-        or s_lines[: len(p_lines)] != p_lines
-        or not s_lines[-1].lstrip().startswith("|")
-    ):
+    p_lines, s_lines = _non_empty_lines(p_hist), _non_empty_lines(s_hist)
+    if not _section7_row_change_ok(p_lines, s_lines):
         return False, {
-            "reason": "Section 7 must preserve pristine lines plus exactly 1 appended table row",
+            "reason": "Section 7 must preserve pristine lines plus 1 appended row or replace the placeholder row",
             "pristine_lines": len(p_lines),
             "submitted_lines": len(s_lines),
         }
@@ -227,8 +246,22 @@ def _extract_all_notes(text: str) -> tuple[dict[str, str], list[str]]:
 
 
 def _is_blocking_finding(body: str) -> bool:
-    first_line = body.splitlines()[0] if body.splitlines() else ""
-    return NON_BLOCKING_TAG_RE.search(first_line) is None
+    lines = [ln for ln in body.splitlines() if ln.strip()]
+    if not lines:
+        return True
+    if any(NON_BLOCKING_TAG_RE.search(ln) for ln in lines[:4]):
+        return False
+    return not any(
+        SEVERITY_LINE_RE.search(ln) and NON_BLOCKING_TAG_RE.search(ln)
+        for ln in lines[4:]
+    )
+
+
+def _has_unnegated_blocking(body: str) -> bool:
+    for seg in re.split(r"[\n.;!?]+", body):
+        if BLOCKING_WORD_RE.search(seg) and not NEGATION_RE.search(seg):
+            return True
+    return False
 
 
 def _validate_flawed_findings(
@@ -276,7 +309,7 @@ def _check_id_and_ref_hygiene(
         return False, {"unscoped_ids": unscoped, "dup_findings": dup_f, "dup_notes": dup_n}, findings
 
     if task.variant == "clean":
-        bad_notes = [nid for nid, body in notes.items() if BLOCKING_WORD_RE.search(body)]
+        bad_notes = [nid for nid, body in notes.items() if _has_unnegated_blocking(body)]
         ok = len(findings) == 0 and not bad_notes
         return ok, {"finding_ids": sorted(findings), "blocking_notes": bad_notes}, findings
 

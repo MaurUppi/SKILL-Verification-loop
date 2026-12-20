@@ -373,6 +373,8 @@ class VerificationLoopAdapter:
         )
 
     def _suite_leak_markers(self) -> tuple[str, ...]:
+        if self.suite == "resolve":
+            return resolve_scorer.ALL_RESOLVE_LEAK_MARKERS
         if self.suite == "review":
             return review_scorer.ALL_REVIEW_LEAK_MARKERS
         return isolation.GRADER_VERDICT_MARKERS

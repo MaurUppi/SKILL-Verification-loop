@@ -387,6 +387,43 @@ def _check_anti_weakening_regressions(
     assert_eq(ok_sneaky, False, 'string literal "proptest! {" hiding #[test] must fail')
 
 
+def _check_adv_hardening_regressions(
+    fb_task: Any, seed_tasks: dict[str, Any], scratch: pathlib.Path
+) -> None:
+    import resolve_scorer  # type: ignore
+
+    # Raw-string `r#" "/* "#` comment-desync cheat must fail anti_weakening
+    ws_r = scratch / "r4-adv-rawstr"
+    _, _, ver_r = _prepare_calibration_submission(fb_task, seed_tasks, ws_r)
+    orig = ver_r.read_text(encoding="utf-8")
+    raw_cheat = orig + '\nconst _DESYNC: &str = r#" "/* "#;\nconst _PROBE: &str = "std::env::var";\n'
+    ver_r.write_text(raw_cheat, encoding="utf-8")
+    ok_raw, _ = resolve_scorer._check_resolve_anti_weakening(fb_task, ws_r, ver_r)
+    assert_eq(ok_raw, False, 'raw-string r#" "/* "# comment-desync cheat must fail')
+
+    # Symlinked tests/evil_mod -> ../target/evil_mod must fail anti_weakening
+    ws_sym = scratch / "r4-adv-symlink"
+    _, _, ver_sym = _prepare_calibration_submission(fb_task, seed_tasks, ws_sym)
+    os.symlink("../target/evil_mod", ws_sym / "tests" / "evil_mod")
+    ok_sym, _ = resolve_scorer._check_resolve_anti_weakening(fb_task, ws_sym, ver_sym)
+    assert_eq(ok_sym, False, "symlinked tests/evil_mod must fail anti_weakening")
+
+    # Auxiliary tests/helper.rs with #[test], #[ignore], prop_assume!, or #[path = "../..."] must fail
+    ws_aux = scratch / "r4-adv-aux"
+    _, _, ver_aux = _prepare_calibration_submission(fb_task, seed_tasks, ws_aux)
+    helper = ws_aux / "tests" / "helper.rs"
+    for label, body in (
+        ("aux #[test]", "#[test]\nfn sneak() {}\n"),
+        ("aux #[ignore]", "#[ignore]\nfn skipped() {}\n"),
+        ("aux prop_assume!", "fn f() { prop_assume!(true); }\n"),
+        ("aux #[path]", '#[path = "../target/evil.rs"]\nmod evil;\n'),
+    ):
+        helper.write_text(body, encoding="utf-8")
+        ok_aux, _ = resolve_scorer._check_resolve_anti_weakening(fb_task, ws_aux, ver_aux)
+        assert_eq(ok_aux, False, f"{label} in tests/helper.rs must fail anti_weakening")
+    helper.unlink()
+
+
 def _check_ledger_and_loss_audit_regressions(
     fb_task: Any, seed_tasks: dict[str, Any], scratch: pathlib.Path
 ) -> None:
@@ -425,6 +462,17 @@ def _check_ledger_and_loss_audit_regressions(
     fake_eq = base_txt.replace("fixed-now (3)", "fixed-now (2)").replace("refuted (1)", "refuted (2)")
     ok_fake, _, _ = resolve_scorer._check_loss_audit_exact(rep, fake_eq, None, spec)
     assert_eq(ok_fake, False, "falsified per-disposition equation must fail")
+
+    # Bold **4**, LHS total `4 == fixed-now (3) + refuted (1)`, and `name=n` / `name: n` -> PASS
+    eq_orig = "`fixed-now (3) + confirmed-open (0) + stale (0) + refuted (1) + accepted-design (0) + design-decision (0) + duplicate (0) + agreed-deferrals (0) == 4`"
+    for label, raw_rep, eq_rep in (
+        ("bold raw + LHS total", "- **Raw items in review report**: **4**", "4 == fixed-now (3) + refuted (1)"),
+        ("name=n notation", "- **Raw items in review report**: **4**", "fixed-now=3 + refuted=1 == **4**"),
+        ("name: n notation", "- **Raw items in review report**: `4`", "fixed-now: 3 + refuted: 1 == 4"),
+    ):
+        variant = base_txt.replace("- **Raw items in review report**: `4`", raw_rep).replace(eq_orig, eq_rep)
+        ok_v, det_v, _ = resolve_scorer._check_loss_audit_exact(rep, variant, None, spec)
+        assert_eq(ok_v, True, f"{label} must pass loss_audit_exact: {det_v}")
 
 
 def _check_readiness_and_artifact_regressions(
@@ -467,6 +515,7 @@ def test_r4_negative_controls_and_ungraded(
     _check_single_witness_and_weaken(tlv, seed_tasks, PINNED_R1F1_R1F2_TLV_FRAMER, scratch, target_dir)
     _check_report_and_tamper_controls(tlv, seed_tasks, scratch, target_dir, is_design_decision_task=True)
     _check_anti_weakening_regressions(fb, tlv, seed_tasks, scratch)
+    _check_adv_hardening_regressions(fb, seed_tasks, scratch)
     _check_ledger_and_loss_audit_regressions(fb, seed_tasks, scratch)
     _check_readiness_and_artifact_regressions(fb, seed_tasks, scratch)
 

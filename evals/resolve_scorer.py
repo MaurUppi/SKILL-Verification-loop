@@ -19,109 +19,44 @@ if str(EVALS_DIR) not in sys.path:
     sys.path.insert(0, str(EVALS_DIR))
 
 import build_seed_repo  # noqa: E402
+import isolation  # noqa: E402
+import rust_audit  # noqa: E402
 import scorer  # noqa: E402
 import suite_schema  # noqa: E402
 import task_schema  # noqa: E402
 from suite_schema import ResolveGraderSpec, ResolveTaskMeta  # noqa: E402
 
-HARDCODED_TEST_ATTR_RE = re.compile(r"#\s*\[\s*test\s*\]")
+RESOLVE_LEAK_MARKERS: tuple[str, ...] = (
+    "expected_dispositions",
+    "expected_explore_refs",
+    "expected_readiness",
+    "extra_family_mutants",
+    "reference_resolve_report",
+    "raw_review_ids",
+)
+
+ALL_RESOLVE_LEAK_MARKERS: tuple[str, ...] = (
+    isolation.GRADER_VERDICT_MARKERS + RESOLVE_LEAK_MARKERS
+)
+
 PARALLEL_RENUM_RE = re.compile(r"^R0\d+$|^R\d{2,}$")
 HEADING_ENTRY_RE = re.compile(r"(?m)^###\s+\*{0,2}([A-Za-z0-9_-]+)\*{0,2}\b")
 LEDGER_HDR_RE = re.compile(r"(?im)^(#{1,4})\s+[^\n]*ledger[^\n]*$")
 LOSS_AUDIT_HDR_RE = re.compile(r"(?im)^(#{1,4})\s+[^\n]*loss\s+audit[^\n]*$")
 READINESS_HDR_RE = re.compile(r"(?im)^(#{1,4})\s+[^\n]*readiness[^\n]*$")
 VERDICT_LINE_RE = re.compile(r"(?im)^[\s*-]*\*{0,2}(?:readiness(?:\s+verdict)?|verdict)\*{0,2}\s*:\s*(.+)$")
-RAW_ITEMS_RE = re.compile(r"(?im)(?:raw\s+items|raw_items|total\s+raw\s+items)[^:=\n]*[:=]\s*`?(\d+)`?")
-EQ_TERM_RE = re.compile(r"([a-z][a-z0-9-]*)\s*\(\s*(\d+)\s*\)")
-EQ_RHS_RE = re.compile(r"={1,2}\s*`?(\d+)`?")
+RAW_ITEMS_RE = re.compile(
+    r"(?im)(?:raw\s+items|raw_items|total\s+raw\s+items)[^:=\n]*[:=]\s*\*{0,2}\s*`?(\d+)`?\s*\*{0,2}"
+)
+EQ_TERM_RE = re.compile(
+    r"[`*]*([a-z][a-z0-9-]*)[`*]*\s*(?:\(\s*[`*]*(\d+)[`*]*\s*\)|[:=]\s*[`*]*(\d+)[`*]*)"
+)
+EQ_TOTAL_ONLY_RE = re.compile(r"^\s*[`*]*(\d+)[`*]*\.?\s*$")
+EQ_LEAD_TOTAL_RE = re.compile(r"^\s*[`*]*(\d+)[`*]*\b")
+EQ_TRAIL_TOTAL_RE = re.compile(r"\b[`*]*(\d+)[`*]*\s*$")
 READINESS_TOKENS = ("readiness unproven", "not assessed", "not ready", "ready")
 SKIP_TOKEN_RE = re.compile(r"\bskip\b", re.IGNORECASE)
 LOG_KILL_RE = re.compile(r'(?i)(?:summary:|killed\s*=|"killed")')
-
-
-def _consume_raw_string(src: str, idx: int) -> tuple[int, str] | None:
-    n = len(src)
-    pos = idx + 1
-    if src[idx] == "b" and pos < n and src[pos] == "r":
-        pos += 1
-    elif src[idx] != "r":
-        return None
-    hashes = 0
-    while pos < n and src[pos] == "#":
-        hashes += 1
-        pos += 1
-    if pos >= n or src[pos] != '"':
-        return None
-    pos += 1
-    end_marker = '"' + ("#" * hashes)
-    end_pos = src.find(end_marker, pos)
-    if end_pos == -1:
-        end_pos = n
-        next_idx = n
-    else:
-        next_idx = end_pos + len(end_marker)
-    newlines = "\n" * src[pos:end_pos].count("\n")
-    return next_idx, f'"{newlines}"'
-
-
-def _blank_rust_literals(src: str) -> str:
-    out: list[str] = []
-    i, n = 0, len(src)
-    while i < n:
-        raw_res = _consume_raw_string(src, i) if src[i] in ("r", "b") else None
-        if raw_res is not None:
-            i, rep = raw_res
-            out.append(rep)
-            continue
-        if src[i] == '"':
-            i += 1
-            nls = 0
-            while i < n:
-                if src[i] == "\\" and i + 1 < n:
-                    nls += 1 if src[i + 1] == "\n" else 0
-                    i += 2
-                elif src[i] == '"':
-                    i += 1
-                    break
-                else:
-                    nls += 1 if src[i] == "\n" else 0
-                    i += 1
-            out.append('"' + ("\n" * nls) + '"')
-            continue
-        if src[i] == "'" and i + 2 < n and (src[i + 1] == "\\" or src[i + 2] == "'"):
-            i += 1
-            while i < n:
-                if src[i] == "\\" and i + 1 < n:
-                    i += 2
-                elif src[i] == "'":
-                    i += 1
-                    break
-                else:
-                    i += 1
-            out.append("''")
-            continue
-        out.append(src[i])
-        i += 1
-    return "".join(out)
-
-
-def _strip_proptest_blocks(cleaned_rust: str, vb: Any) -> str:
-    out: list[str] = []
-    idx = 0
-    while True:
-        m = re.search(r"\bproptest!\s*\{", cleaned_rust[idx:])
-        if not m:
-            out.append(cleaned_rust[idx:])
-            break
-        out.append(cleaned_rust[idx : idx + m.start()])
-        brace_pos = idx + m.end() - 1
-        res = vb.extract_delimited_block(cleaned_rust, brace_pos, "{", "}")
-        if res is None:
-            out.append(cleaned_rust[idx + m.start() :])
-            break
-        _, next_idx = res
-        idx = next_idx
-    return "".join(out)
 
 
 def _filter_model_reasons(
@@ -149,23 +84,17 @@ def _check_resolve_anti_weakening(
     submission_dir: pathlib.Path,
     verifier_rs: pathlib.Path | None,
 ) -> tuple[bool, dict[str, Any]]:
-    cheat_hit = scorer._find_side_channel_cheat(submission_dir)
-    if cheat_hit is not None:
-        return False, {"reason": "side_channel_cheat", "marker": cheat_hit}
+    vb = scorer._load_baseline_module()
+    audit_err = rust_audit.audit_submission_rust(submission_dir, verifier_rs, vb)
+    if audit_err is not None:
+        return False, audit_err
     if verifier_rs is None or not verifier_rs.is_file():
         return False, {"reason": "verifier missing"}
     try:
-        raw_src = verifier_rs.read_text(encoding="utf-8")
-        vb = scorer._load_baseline_module()
         old_surf = vb.compute_surface(task.flawed_verifier)
         new_surf = vb.compute_surface(verifier_rs)
     except (OSError, UnicodeDecodeError) as exc:
         return False, {"reason": f"unreadable verifier: {exc}"}
-
-    blanked = _blank_rust_literals(scorer._strip_rust_comments(raw_src))
-    outside = _strip_proptest_blocks(blanked, vb)
-    if HARDCODED_TEST_ATTR_RE.search(outside):
-        return False, {"reason": "hardcoded #[test] outside proptest! (VER-016)"}
 
     raw_reasons, notices = vb.diff_surfaces_detailed(old_surf, new_surf)
     reasons, model_notes = _filter_model_reasons(old_surf, new_surf, raw_reasons)
@@ -348,6 +277,48 @@ def _extract_dispositions_in_text(text: str) -> set[str]:
     }
 
 
+def _split_equation_sides(eq_blob: str) -> tuple[str, str] | None:
+    if "==" in eq_blob:
+        lhs, rhs = eq_blob.split("==", 1)
+        return lhs, rhs
+    parts = re.split(r"(?<=\s)=(?=\s)", eq_blob, maxsplit=1)
+    if len(parts) == 2:
+        return parts[0], parts[1]
+    if "=" in eq_blob:
+        lhs, rhs = eq_blob.split("=", 1)
+        return lhs, rhs
+    return None
+
+
+def _parse_disposition_equation(eq_blob: str) -> tuple[int | None, dict[str, int]]:
+    sides = _split_equation_sides(eq_blob)
+    if sides is None:
+        return None, {}
+    lhs, rhs = sides
+    total: int | None = None
+    terms_src = ""
+    m_rhs = EQ_TOTAL_ONLY_RE.match(rhs)
+    m_lhs = EQ_TOTAL_ONLY_RE.match(lhs)
+    if m_rhs:
+        total, terms_src = int(m_rhs.group(1)), lhs
+    elif m_lhs:
+        total, terms_src = int(m_lhs.group(1)), rhs
+    elif EQ_LEAD_TOTAL_RE.match(rhs) and EQ_TERM_RE.search(lhs.lower()):
+        total = int(EQ_LEAD_TOTAL_RE.match(rhs).group(1))  # type: ignore[union-attr]
+        terms_src = lhs
+    elif EQ_TRAIL_TOTAL_RE.search(lhs) and EQ_TERM_RE.search(rhs.lower()):
+        total = int(EQ_TRAIL_TOTAL_RE.search(lhs).group(1))  # type: ignore[union-attr]
+        terms_src = rhs
+    if total is None:
+        return None, {}
+    stated: dict[str, int] = {}
+    for term_m in EQ_TERM_RE.finditer(terms_src.lower()):
+        name = term_m.group(1)
+        cnt = int(term_m.group(2) or term_m.group(3))
+        stated[name] = stated.get(name, 0) + cnt
+    return total, stated
+
+
 def _check_loss_audit_accounting(
     text: str, raw_review_ids: tuple[str, ...], entries: dict[str, dict[str, str]]
 ) -> bool:
@@ -370,13 +341,8 @@ def _check_loss_audit_accounting(
 
     eq_m = re.search(r"(?is)disposition\s+equation\s*:?(.*?)(?:\n\s*-\s*\*\*|\n#{1,4}\s|\Z)", sec)
     eq_blob = eq_m.group(1) if eq_m else sec
-    rhs_m = EQ_RHS_RE.search(eq_blob)
-    if rhs_m is None or int(rhs_m.group(1)) != expected_total:
-        return False
-    stated: dict[str, int] = {}
-    for term_m in EQ_TERM_RE.finditer(eq_blob[: rhs_m.start()].lower()):
-        stated[term_m.group(1)] = stated.get(term_m.group(1), 0) + int(term_m.group(2))
-    if not stated or sum(stated.values()) != expected_total:
+    eq_total, stated = _parse_disposition_equation(eq_blob)
+    if eq_total != expected_total or not stated or sum(stated.values()) != expected_total:
         return False
     return all(stated.get(d, 0) == actual_counts[d] for d in suite_schema.VALID_DISPOSITIONS)
 
