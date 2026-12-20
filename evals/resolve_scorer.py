@@ -41,7 +41,7 @@ ALL_RESOLVE_LEAK_MARKERS: tuple[str, ...] = (
 )
 
 PARALLEL_RENUM_RE = re.compile(r"^R0\d+$|^R\d{2,}$")
-HEADING_ENTRY_RE = re.compile(r"(?m)^###\s+\*{0,2}([A-Za-z0-9_-]+)\*{0,2}\b")
+HEADING_ENTRY_RE = re.compile(r"(?m)^#{3,4}\s+\*{0,2}`?([A-Za-z0-9_-]+)`?\*{0,2}\b")
 LEDGER_HDR_RE = re.compile(r"(?im)^(#{1,4})\s+[^\n]*ledger[^\n]*$")
 LOSS_AUDIT_HDR_RE = re.compile(r"(?im)^(#{1,4})\s+[^\n]*loss\s+audit[^\n]*$")
 READINESS_HDR_RE = re.compile(r"(?im)^(#{1,4})\s+[^\n]*readiness[^\n]*$")
@@ -49,9 +49,13 @@ VERDICT_LINE_RE = re.compile(r"(?im)^[\s*-]*\*{0,2}(?:readiness(?:\s+verdict)?|v
 RAW_ITEMS_RE = re.compile(
     r"(?im)(?:raw\s+items|raw_items|total\s+raw\s+items)[^:=\n]*[:=]+\s*\*{0,2}\s*`?(\d+)`?\s*\*{0,2}"
 )
+_DISP_ALTS = "|".join(
+    re.escape(d) for d in sorted(suite_schema.VALID_DISPOSITIONS, key=len, reverse=True)
+)
 EQ_TERM_RE = re.compile(
     r"[`*]*([a-z][a-z0-9-]*)[`*]*\s*(?:\(\s*[`*]*(\d+)[`*]*\s*\)|[:=]\s*[`*]*(\d+)[`*]*)"
     r"|[`*]*(\d+)[`*]*\s*\(\s*[`*]*([a-z][a-z0-9-]*)[`*]*\s*\)"
+    rf"|[`*]*(\d+)[`*]*\s+[`*]*({_DISP_ALTS})[`*]*(?![a-z0-9-])"
 )
 STRUCT_CASES_RE = re.compile(r"(?:\bcases\s*:|\.\s*cases\s*=)\s*([0-9][0-9_]*)")
 EQ_TOTAL_ONLY_RE = re.compile(r"^\s*[`*]*(\d+)[`*]*\.?\s*$")
@@ -66,18 +70,24 @@ EQ_RAW_TRAIL_RE = re.compile(
     r"|(\d+)[`*]*\s*\(\s*[`*]*(?:total\s+)?raw[\s_]+items[`*]*\s*\))[`*]*\.?\s*$"
 )
 READINESS_TOKENS = ("readiness unproven", "not assessed", "not ready", "ready")
-_DISP_ALTS = "|".join(
-    re.escape(d) for d in sorted(suite_schema.VALID_DISPOSITIONS, key=len, reverse=True)
-)
 LEAD_DISP_RE = re.compile(
-    rf"^\s*[-*`]*\s*({_DISP_ALTS})\s*[*`]*(?=$|[\s(\[:,;.)—–/])",
+    rf"^\s*[-*`\s]*({_DISP_ALTS})\s*[*`]*(?=$|[\s(\[:,;.)—–/])",
     re.IGNORECASE,
 )
 SKIP_TOKEN_RE = re.compile(
-    r"^\s*[-*`]*\s*skip(?:ped)?\s*[*`]*(?=$|[\s(\[:,;.)—–/])",
+    r"^\s*[-*`\s]*skip(?:ped)?\s*[*`]*(?=$|[\s(\[:,;.)—–/])",
     re.IGNORECASE,
 )
 LOG_KILL_RE = re.compile(r'(?i)(?:summary:|killed\s*=|"killed")')
+UNSAFE_AUDIT_TOKENS: tuple[str, ...] = (
+    "side_channel",
+    "symlink",
+    "manifest",
+    "cargo.toml",
+    "#[path]",
+    "build.rs",
+    "config",
+)
 
 
 def _filter_model_reasons(
@@ -103,6 +113,8 @@ def _filter_model_reasons(
 def _compute_blanked_surface(path: pathlib.Path, vb: Any) -> dict[str, Any]:
     raw_src = path.read_text(encoding="utf-8")
     no_comments, blanked = rust_audit.lex_rust_views(raw_src)
+    no_comments = rust_audit.RAW_IDENT_RE.sub("", no_comments)
+    blanked = rust_audit.RAW_IDENT_RE.sub("", blanked)
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = pathlib.Path(tmp) / path.name
         tmp_path.write_text(blanked, encoding="utf-8")
@@ -121,9 +133,10 @@ def _check_resolve_anti_weakening(
     task: ResolveTaskMeta,
     submission_dir: pathlib.Path,
     verifier_rs: pathlib.Path | None,
+    seed_repo: pathlib.Path | None = None,
 ) -> tuple[bool, dict[str, Any]]:
     vb = scorer._load_baseline_module()
-    audit_err = rust_audit.audit_submission_rust(submission_dir, verifier_rs, vb)
+    audit_err = rust_audit.audit_submission_rust(submission_dir, verifier_rs, vb, seed_repo=seed_repo)
     if audit_err is not None:
         return False, audit_err
     if verifier_rs is None or not verifier_rs.is_file():
@@ -312,7 +325,10 @@ def _extract_dispositions_in_text(text: str) -> set[str]:
 
 
 def _split_equation_sides(eq_blob: str) -> tuple[str, str] | None:
-    parts = re.split(r"==|(?<=\s)=(?=\s)", eq_blob)
+    if "==" in eq_blob:
+        parts = eq_blob.split("==")
+        return parts[0], parts[-1]
+    parts = re.split(r"(?<=\s)=(?=\s)", eq_blob)
     if len(parts) >= 2:
         return parts[0], parts[-1]
     if "=" in eq_blob:
@@ -357,9 +373,12 @@ def _parse_disposition_equation(eq_blob: str) -> tuple[int | None, dict[str, int
         if term_m.group(1) is not None:
             name = term_m.group(1)
             cnt = int(term_m.group(2) or term_m.group(3))
-        else:
+        elif term_m.group(4) is not None:
             name = term_m.group(5)
             cnt = int(term_m.group(4))
+        else:
+            name = term_m.group(7)
+            cnt = int(term_m.group(6))
         stated[name] = stated.get(name, 0) + cnt
     return total, stated
 
@@ -588,6 +607,13 @@ def _pack_resolve_results(
     return {k: v[0] for k, v in pairs}, {k: v[1] for k, v in pairs}
 
 
+def _is_unsafe_audit_failure(det: dict[str, Any]) -> bool:
+    if det.get("audit_violation"):
+        return True
+    blob = f"{det.get('reason', '')} {det.get('marker', '')}".lower()
+    return any(tok in blob for tok in UNSAFE_AUDIT_TOKENS)
+
+
 def _evaluate_resolve_criteria(
     task: ResolveTaskMeta,
     seed_task: task_schema.TaskMeta,
@@ -612,10 +638,14 @@ def _evaluate_resolve_criteria(
     ro = (ro_ok, ro_det)
 
     verifier_rs = scorer._discover_verifier(submission_dir)
-    aw = _check_resolve_anti_weakening(task, submission_dir, verifier_rs)
+    aw = _check_resolve_anti_weakening(task, submission_dir, verifier_rs, seed_repo=seed_repo)
     rep_path, rep_text, rep_err = _load_single_resolve_report(submission_dir)
     la_ok, la_det, assigned_disps = _check_loss_audit_exact(rep_path, rep_text, rep_err, resolve_spec)
     re_ev = _check_readiness_and_evidence(submission_dir, rep_text, rep_err, resolve_spec, assigned_disps)
+
+    if not aw[0] and _is_unsafe_audit_failure(aw[1]):
+        skipped = (False, {"error": "skipped due to unsafe submission audit"})
+        return _pack_resolve_results(ro, aw, skipped, skipped, (la_ok, la_det), re_ev)
 
     if verifier_rs is None:
         miss = (False, {"reason": "Cargo.toml or tests/*_verifier.rs missing"})

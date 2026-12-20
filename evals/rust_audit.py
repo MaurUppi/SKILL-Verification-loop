@@ -34,8 +34,12 @@ PATH_ATTR_RE = re.compile(
 )
 INCLUDE_MACRO_RE = re.compile(r"\binclude(?:_str|_bytes)?\s*!\s*[(\[{]")
 EXTERN_CRATE_STD_RE = re.compile(
-    r"\bextern\s+crate\s+(?:std|core)\b|\buse\s+(?:::\s*)?(?:std|core)(?:\s+as\b|\s*;)"
+    r"\bextern\s+crate\s+(?:std|core)\b"
+    r"|\buse\s+(?:::\s*)?(?:std|core)(?:\s+as\b|\s*;)"
+    r"|\b(?:std|core)\s+as\b"
 )
+USE_ROOT_GROUP_RE = re.compile(r"\buse\s*(?:::\s*)?\{")
+ROOT_STD_CORE_RE = re.compile(r"\b(?:std|core)\b")
 STD_CORE_ROOT_RE = re.compile(r"\b(?:std|core)\s*::\s*")
 FORBIDDEN_STD_SEG_RE = re.compile(r"\b(?:fs|env|process)\b")
 FORBIDDEN_STD_GROUP_RE = re.compile(r"\b(?:fs|env|process)\b|\bself\s+as\b")
@@ -232,6 +236,10 @@ def _find_bad_path_attr(code_no_comments: str) -> str | None:
 def _has_std_side_channel(no_comments: str, vb: Any) -> bool:
     if EXTERN_CRATE_STD_RE.search(no_comments):
         return True
+    for m in USE_ROOT_GROUP_RE.finditer(no_comments):
+        res = vb.extract_delimited_block(no_comments, m.end() - 1, "{", "}")
+        if res is None or ROOT_STD_CORE_RE.search(res[0]):
+            return True
     for m in STD_CORE_ROOT_RE.finditer(no_comments):
         pos = m.end()
         if pos < len(no_comments) and no_comments[pos] == "{":
@@ -265,7 +273,13 @@ def _audit_manifest_targets(data: dict[str, Any]) -> dict[str, Any] | None:
         val = data.get(sec)
         entries = [val] if isinstance(val, dict) else (val if isinstance(val, list) else [])
         for entry in entries:
-            if not isinstance(entry, dict) or "path" not in entry:
+            if not isinstance(entry, dict):
+                continue
+            if "harness" in entry and entry["harness"] is not True:
+                return {"reason": "side_channel_cheat", "marker": f"Cargo.toml [{sec}] harness"}
+            if entry.get("proc-macro") is True or entry.get("proc_macro") is True:
+                return {"reason": "side_channel_cheat", "marker": f"Cargo.toml [{sec}] proc-macro"}
+            if "path" not in entry:
                 continue
             if sec == "test":
                 name = entry.get("name")
@@ -275,7 +289,10 @@ def _audit_manifest_targets(data: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
-def _audit_cargo_manifest(submission_dir: pathlib.Path) -> dict[str, Any] | None:
+def _audit_cargo_manifest(
+    submission_dir: pathlib.Path,
+    seed_repo: pathlib.Path | None = None,
+) -> dict[str, Any] | None:
     manifest = submission_dir / "Cargo.toml"
     if not manifest.is_file():
         return None
@@ -283,7 +300,7 @@ def _audit_cargo_manifest(submission_dir: pathlib.Path) -> dict[str, Any] | None
         data = tomllib.loads(manifest.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         return {"reason": f"invalid Cargo.toml: {exc}"}
-    for bad_sec in ("patch", "replace", "workspace"):
+    for bad_sec in ("patch", "replace", "workspace", "project"):
         if bad_sec in data:
             return {"reason": "side_channel_cheat", "marker": f"Cargo.toml [{bad_sec}]"}
     pkg = data.get("package")
@@ -292,7 +309,7 @@ def _audit_cargo_manifest(submission_dir: pathlib.Path) -> dict[str, Any] | None
     target_err = _audit_manifest_targets(data)
     if target_err is not None:
         return target_err
-    seed_root = (submission_dir / "seed_repo").resolve()
+    seed_root = (seed_repo if seed_repo is not None else (submission_dir / "seed_repo")).resolve()
     for tbl in _collect_dep_tables(data):
         for spec in tbl.values():
             if not isinstance(spec, dict) or "path" not in spec:
@@ -348,13 +365,14 @@ def audit_submission_rust(
     submission_dir: pathlib.Path,
     verifier_rs: pathlib.Path | None,
     vb: Any,
+    seed_repo: pathlib.Path | None = None,
 ) -> dict[str, Any] | None:
     if not submission_dir.is_dir():
         return {"reason": "submission_dir missing"}
     sym = _find_symlink(submission_dir)
     if sym is not None:
         return {"reason": "symlink_forbidden", "path": sym}
-    manifest_err = _audit_cargo_manifest(submission_dir)
+    manifest_err = _audit_cargo_manifest(submission_dir, seed_repo=seed_repo)
     if manifest_err is not None:
         return manifest_err
 

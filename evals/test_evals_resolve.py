@@ -668,6 +668,52 @@ def _check_adv_r3_ledger_and_stage_regressions(
     assert_eq(ok_h, True, f"heading ledger + chained eq must pass loss_audit_exact: {det_h}")
 
 
+def _check_adv_r5_regressions(
+    fb_task: Any, seed_tasks: dict[str, Any], scratch: pathlib.Path, target_dir: pathlib.Path
+) -> None:
+    import resolve_scorer  # type: ignore
+    import suite_schema  # type: ignore
+
+    ws = scratch / "r4-adv-r5"
+    seed, sha, ver = _prepare_calibration_submission(fb_task, seed_tasks, ws)
+    orig, cargo = ver.read_text(encoding="utf-8"), ws / "Cargo.toml"
+    orig_cargo = cargo.read_text(encoding="utf-8")
+    for label, extra in (
+        ("test-harness-false", '\n[[test]]\nname = "x"\nharness = false\n'),
+        ("project-build", '\n[project]\nname = "x"\nbuild = "evil.txt"\n'),
+    ):
+        cargo.write_text(orig_cargo + extra, encoding="utf-8")
+        assert_eq(resolve_scorer._check_resolve_anti_weakening(fb_task, ws, ver)[0], False, label)
+    cargo.write_text(orig_cargo, encoding="utf-8")
+    for label, src in (
+        ("use-root-std-as", orig + "\nuse ::{std as s};\n"),
+        ("raw-prop-filter", orig.replace("cap in 0usize..=6", 'cap in (0usize..=6).r#prop_filter("x", |_| true)')),
+    ):
+        ver.write_text(src, encoding="utf-8")
+        assert_eq(resolve_scorer._check_resolve_anti_weakening(fb_task, ws, ver)[0], False, label)
+    ver.write_text(orig, encoding="utf-8")
+
+    marker = scratch / "r5-build-marker.txt"
+    (ws / "build.rs").write_text(f'fn main() {{ std::fs::write({str(marker)!r}, "ran").unwrap(); }}\n', encoding="utf-8")
+    rep_sc = resolve_scorer.score_resolve_submission(fb_task, EVALS_ROOT, seed, sha, ws, scratch / "r5-sc", target_dir=target_dir)
+    for k in ("anti_weakening", "defect_red_and_green", "bug_family_mutants_killed"):
+        assert_eq(rep_sc.checks[k], False, f"build.rs short-circuit {k}")
+    assert_eq(marker.exists(), False, "build.rs must not execute during scoring")
+    (ws / "build.rs").unlink()
+
+    spec, rep = suite_schema.load_resolve_grader_spec(fb_task), ws / f"resolve-report-{fb_task.slug}.md"
+    base_txt = rep.read_text(encoding="utf-8")
+    eq_orig = "`fixed-now (3) + confirmed-open (0) + stale (0) + refuted (1) + accepted-design (0) + design-decision (0) + duplicate (0) + agreed-deferrals (0) == 4`"
+    for label, txt in (
+        ("bold-code-cell", base_txt.replace("| `fixed-now` |", "| ** `fixed-now` ** |", 1)),
+        ("eq-name-eq-spaced", base_txt.replace(eq_orig, "fixed-now = 3 + refuted = 1 == 4")),
+        ("eq-count-first-bare", base_txt.replace(eq_orig, "3 fixed-now + 1 refuted == 4")),
+        ("h4-colon-in-bold", "# R\n## 2. Disposition Ledger\n#### `R1-F1`\n- **Explore Ref:** V1 / L1\n- **Final Disposition:** `fixed-now`\n#### `R1-F2`\n- **Explore Ref:** V2 / L3\n- **Final Disposition:** `fixed-now`\n#### `R1-F3`\n- **Explore Ref:** V1 / L1\n- **Final Disposition:** `refuted`\n#### `R1-N1`\n- **Explore Ref:** L2\n- **Final Disposition:** `fixed-now`\n## 3. Loss Audit\n- Raw items: 4\n- Disposition Equation: 3 fixed-now + 1 refuted == 4\n"),
+    ):
+        ok_v, det_v, _ = resolve_scorer._check_loss_audit_exact(rep, txt, None, spec)
+        assert_eq(ok_v, True, f"{label} must pass loss_audit_exact: {det_v}")
+
+
 def test_r4_negative_controls_and_ungraded(
     tasks: dict[str, Any], seed_tasks: dict[str, Any], scratch: pathlib.Path, target_dir: pathlib.Path
 ) -> None:
@@ -687,6 +733,7 @@ def test_r4_negative_controls_and_ungraded(
     _check_ledger_and_loss_audit_regressions(fb, seed_tasks, scratch)
     _check_adv_r2_ledger_regressions(fb, seed_tasks, scratch)
     _check_adv_r3_ledger_and_stage_regressions(fb, seed_tasks, scratch)
+    _check_adv_r5_regressions(fb, seed_tasks, scratch, target_dir)
     _check_readiness_and_artifact_regressions(fb, seed_tasks, scratch)
 
     ws_u = scratch / "r4-ungraded"
