@@ -13,12 +13,16 @@ and exploration reports.
   `Vec::new()`. If the entire verifier suite still passes, `L5` is circular.
 
 ### B. Isomorphic / Copy-Paste Models (`VER-002`, `VER-011`)
-- **Pattern:** `mod model` reproduces the exact production `VecDeque<(u64, Vec<u8>)>`,
-  the exact 4-field state struct + 7 transition methods, or the exact bit-banging
-  `crc8`/`crc16` loop copied from `src/`.
-- **Test to expose:** Ask whether a shared logic error in production and the copied loop
-  would pass silently. Require an independent representation (abstract byte map, pure
-  history evaluator, standard CRC check vectors such as `"123456789"`).
+- **Pattern:** `mod model` copies a non-trivial production algorithm verbatim (e.g., a
+  bit-banging `crc8`/`crc16` loop, custom wire parser/framer math, or a complex multi-field
+  ring-buffer state machine) where a shared logic error would pass silently in both.
+- **Calibration:** Using a textbook standard-library container (`BTreeMap`/`BTreeSet`) in a
+  small pure state-machine model with zero SUT reads is **not** a blocking violation by
+  itself (`VER-011` is a `SHOULD` triggered only when you name a concrete semantic fault that
+  production and the model could share — otherwise record it as a `LOW` `R<N>-N*` note).
+- **Test to expose:** Name the concrete shared logic fault and require an independent
+  formulation (abstract byte map, pure history evaluator, standard CRC check vectors such as
+  `"123456789"`).
 
 ### C. Coarse / Masked Checkpoints (`VER-005`)
 - **Pattern 1 (Range slicing):** Calling `slice(first, end)` only over the full held

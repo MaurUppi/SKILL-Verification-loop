@@ -18,14 +18,21 @@ failing verifier can coexist with correct production.
 **Lazy loading & anti-truncation:** Read one supporting file per `Read` / `read_file`
 call — never concatenate multiple docs or reports in one shell `cat` command (Antigravity
 truncates shell stdout above ~8–10 KB; Claude Code truncates tool results above ~29 KB).
-Read long exploration reports by section/line range so no tail table is missed. Load each
-file only when its audit step arrives:
+Read long exploration reports by section/line range so no tail table is missed. Load only
+what this audit actually needs (never read `scripts/*.py` source):
 - Before scoring conformance (Steps 2–3): read [./docs/checklist.md](./docs/checklist.md) (`VER-001`..`VER-016`) in full so judgments follow obligations rather than headings.
-- When verifying whether existing TLA+/Lean 4/Kani models cited in the report are fresh or drifted: run [./scripts/check_formal_freshness.py](./scripts/check_formal_freshness.py).
-- When checking terminology alignment: read [./docs/glossary.md](./docs/glossary.md).
-- When auditing Rust `proptest` code: read [./references/rust-review-audit.md](./references/rust-review-audit.md).
-- Step 4: read **only** the 1–3 matching cards under `./docs/instruments/` for the real uncertainty.
+- When `git -C <repo> ls-files` shows TLA+/Lean 4/Kani models (`*.tla`, `*.cfg`, `*.lean`, `#[kani::proof]`): run `python3 -E -B <skill-dir>/scripts/check_formal_freshness.py --repo <repo> --auto`. Skip it when no formal model exists.
+- Read [./docs/glossary.md](./docs/glossary.md) only if a terminology conflict exists; read [./references/rust-review-audit.md](./references/rust-review-audit.md) only when auditing non-obvious Rust `proptest` anti-patterns.
+- Step 4: read at most 1–2 matching cards under `./docs/instruments/` only when real uncertainty remains after source tracing (do not load cards mechanically).
 - Step 5: read [./templates/review-report-template.md](./templates/review-report-template.md) when writing the report.
+
+**Read-only execution efficiency:** Gather `git -C <repo> rev-parse HEAD`, `status --porcelain`,
+`log --oneline -n 10`, and `ls-files` cleanly, then run `cargo test --test <verifier> -- --test-threads=1`
+(with provided `CARGO_TARGET_DIR` when available) once on unchanged code to verify compile/lint
+hygiene and RED/GREEN reality. Audit `gap_check_*.json` uniqueness (`count == 1`) and semantic
+validity by source inspection; do **not** run a speculative multi-mutant temporary-copy loop
+during a read-only review when source tracing and staged evidence already settle the verdict
+(record candidate residual mutants as `proposed experiment` in Section 5).
 
 Also apply repository-specific review rules (`AGENTS.md`, `GEMINI.md`, `CLAUDE.md`) and
 verify `git -C <repo> status --porcelain` stays unchanged during read-only reviews.
@@ -54,13 +61,16 @@ Every claimed model output MUST reach an assertion at its promised checkpoint. A
 summary (e.g. byte length without byte content, or frame 0 without frames `1..N`) hides
 wrong intermediate observations.
 
-## 2. Check for Shortcuts
+## 2. Check for Shortcuts & Calibrate Severity
 
-Report every shortcut below as a finding. Work containing a blocking shortcut is `FAIL`.
+Report every genuine blocking shortcut below as a finding (`FAIL`). Follow
+`docs/checklist.md` ("Score the stated obligation. Do not score the presence of a heading,
+comment template, or helper.") so real enforcement failures are never buried under cosmetic
+nitpicks and sound verifiers are never failed over optional hardening.
 
 | Shortcut | What to look for in Rust verification work |
 | --- | --- |
-| **Law after code / Ghost law** | A law stated in opening `//!` prose with no executable `Op` variant, model state, or check; a law without authority; or prose out of sync with assertions (`VER-001`, `VER-003`). |
+| **Law after code / Ghost law** | A law stated in opening `//!` / Adopted Laws with no executable `Op` variant, model state, or check; a law without authority; or prose out of sync with assertions (`VER-001`, `VER-003`). |
 | **Law as examples** | A law phrased as a list of cases with no general "For every ..." domain rule or new predicted case. |
 | **Skipped design grammar** | >5 interacting laws or a growing stateful model where [./docs/instruments/design-grammar.md](./docs/instruments/design-grammar.md) was not applied. |
 | **Production first** | A production fix (or claimed defect closure) without a recorded RED run from the verifier on unchanged code before the fix. |
@@ -68,14 +78,34 @@ Report every shortcut below as a finding. Work containing a blocking shortcut is
 | **Model hacking** | A model branch copied from production output without authority (or ignoring an existing TLA+/Lean 4 proof) just to make tests pass (`VER-001`, `VER-002`). |
 | **Unchecked formal-model drift** | Citing a TLA+/Lean 4/Kani model without checking whether it drifted behind `HEAD` (leading to a false Defect on a superseded contract or silently dropping a valid invariant after impl-only changes; `VER-001`). |
 | **Model calling SUT (circular check)** | The model reads an output of the system under test (e.g. `sut.parsed_items()`) to compute expected results for another SUT method (`VER-002`). |
-| **Unreachable claim** | A claimed regime or branch (e.g. multi-byte UTF-8 `>= 0x80`, kHz rate code `12`, `None` option) that the `proptest` grammar can never reach (`VER-004`, `VER-015`). |
+| **Unreachable claim** | A claimed regime or branch of an **adopted law** (`L1..Lk`) that the `proptest` grammar can **never** structurally reach (0% reach, e.g. constant timestamp, missing `Op`, range excluding boundary/error arm; `VER-004`, `VER-015`). |
 | **Quiet exclusion** | Narrowed `proptest` strategies, unstated `prop_assume!`, or silently excluding a failing (RED) test from mutation runs without disclosing it (`VER-004`, `VER-006`). |
 | **Pinned only** | Fixed `Just(...)` lists where the law requires a genuine generator dimension. |
 | **Lowered budget** | Low `ProptestConfig::with_cases(N)` shared between an expensive codec test and a cheap pure property (`VER-007`). |
 | **Unit test in verifier file** | Hardcoded example `#[test]` with hardcoded expected answers inside `tests/<spot>_verifier.rs` (`VER-016`). |
-| **No mutant / False kill** | Defect closure claimed without a mutant; relevant historical `fix` commits in owned code not replayed as mutants; mutation scripts not persisted; skipped mutants (`count != 1`) contradicting a "100% killed" claim; or running mutants on a RED baseline (`VER-006`). |
+| **No mutant / False kill** | Defect closure claimed without semantic mutants; comment-only/no-op or non-unique (`count != 1`) mutants; relevant historical `fix` commits in owned code un-replayed when that path is unverified; skipped mutants contradicting a "100% killed" claim; or running mutants on a RED baseline (`VER-006`). |
 | **An exit** | Calling any surviving mutant "equivalent", "unobservable", or "out of scope" and subtracting it from the denominator. Every survivor is a gap until killed, simplified as dead code, or reported as a tooling/operator flaw (`VER-006`). |
 | **Defect / Proposal conflation** | Labeling a contract-tightening or unspecified-behavior proposal as a confirmed contract defect without authority (`VER-012`). |
+
+### Blocking (`FAIL`) vs. Non-Blocking (`R<N>-N*` `LOW`) Calibration
+
+- **`[BLOCKING-HIGH]` (`R<N>-Fk`, triggers `Status: FAIL`)** — reserve strictly for genuine
+  enforcement, authority, or mutation-integrity defects:
+  1. Structurally unreachable adopted law (`L1..Lk`) or masked live production defect.
+  2. Ghost law or missing checkpoint leaving an adopted law's promised output completely unchecked.
+  3. Circular model reading SUT outputs, or copied non-trivial algorithm (e.g., CRC/parser math) with a named concrete shared semantic fault.
+  4. Invalid/fabricated mutation evidence (`count != 1`, no-op/comment mutant, baseline-RED false kill, dismissed survivor, or un-replayed historical `fix` commit leaving a gap).
+  5. Authority or ledger error (Defect/Proposal conflation, misclassified `Case A`/`Case B` formal drift, or fabricated doc/code defect).
+- **`LOW` (`R<N>-N*` in Section 6; MUST NOT fail an otherwise sound verifier)**:
+  1. **Bookkeeping / template polish**: partial Section 5 checklist rows, omitted `file:line` in opening `//!`, omitted `mod model` prose, or concise summary mutation logs when the underlying verifier enforcement and `gap_check_*.json` mutants are valid.
+  2. **Textbook standard containers**: using `BTreeMap`/`BTreeSet`/`VecDeque` in a small pure state-machine model with zero SUT reads and no named shared complex-algorithm fault (`VER-011` is a `SHOULD` triggered only by a concrete shared fault, not mere container similarity).
+  3. **Scoped `Limits` or out-of-adopted-law hardening**: edge regimes explicitly bounded by `Limits` (e.g., `u32::MAX`/`u64::MAX` saturation under declared bounded offsets/timestamps) or auxiliary helper branches outside adopted laws `L1..Lk`.
+  4. **Probabilistic density / budget tuning**: stratifying an already-reachable axis (e.g., `any::<u8>()` flags) or raising `with_cases(64)` when the branch is structurally reachable and all staged semantic mutants are killed.
+- **Root-cause consolidation**: When `Blocking > 0`, group symptoms sharing one root cause or
+  law family into crisp findings (typically 2–5 blocking findings: e.g., one per broken law /
+  generator family, one for hollow mutation config + missing historical-fix replay), and keep
+  bookkeeping/budget polish in Section 6 (`R<N>-N*`) rather than escalating it to extra
+  `[BLOCKING-HIGH]` entries.
 
 ## 3. Look for What Tools Cannot See
 
@@ -165,6 +195,7 @@ On re-review rounds (`R2+`), map every prior `R<N-1>-Fk` together with its `Expl
 to its re-check verdict and evidence.
 
 Rules for findings:
+- **Gate & Section 3/6 consistency:** When `Status: PASS` (`Blocking: 0`), write `None (Blocking: 0)` in Section 3 (zero `R<N>-Fk` headings) and place all optional hardening/bookkeeping notes in Section 6 (`R<N>-N1`, `R<N>-N2`, ... `LOW`) without unnegated blocking language. When `Status: FAIL`, `Blocking: <count>` MUST equal the exact number of `[BLOCKING-HIGH]` `R<N>-Fk` headings in Section 3.
 - **Keep Defects, Doc Clarifications, and Proposals strictly separate.** A defect breaks
   an accepted authority; a doc clarification fixes loose prose where code is proved; a
   proposal changes or completes a contract and must state rationale and cost.
