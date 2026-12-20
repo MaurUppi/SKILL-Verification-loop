@@ -64,6 +64,7 @@
 ## 6. Reproducible Artifacts & Evidence Inventory
 
 - **Reference-Model Verifier**: `tests/lease_table_verifier.rs`
+- **Mutation Config**: `gap_check_lease-table.json`
 - **Repository Cleanliness Check**: `git status --porcelain` -> empty
 
 ---

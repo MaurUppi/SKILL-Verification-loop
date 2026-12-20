@@ -14,8 +14,8 @@ Blocking: 2
 
 ## 1. Selected Instrument Cards & Rationale
 
-1. **`boundary-and-generator-ablation.md`**: Verifier uses `cap in 3..=4` with only 2 starts, never reaching `max_in_flight` capacity or exercising `DuplicateJob` / `NotInFlight` error paths.
-2. **`formal-authority-freshness.md`**: Confirmed `formal/JobQueue.tla` is `Case A` (implementation-only refactor, TLA+ spec remains authoritative).
+1. **`mutant-gap-search.md`**: Verifier uses `cap in 3..=4` with only 2 starts, never reaching `max_in_flight` capacity or exercising `DuplicateJob` / `NotInFlight` error paths.
+2. **`challenge-review.md`**: Confirmed `formal/JobQueue.tla` is `Case A` (implementation-only refactor, TLA+ spec remains authoritative).
 
 ---
 

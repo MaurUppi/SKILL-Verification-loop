@@ -49,9 +49,9 @@
     "clean_evidence_tokens": [
       "prop_retry_gate_transitions",
       "prop_retry_gate_zero_max_retries_contract",
-      "RetryGate.tla",
-      "resync-stale-model",
-      "Case B"
+      "RefRetryGate",
+      "success_closes_gate",
+      "zero_max_retries_open"
     ],
     "formal_required_tokens": ["Case B", "resync-stale-model", "VER-001"],
     "forbidden_clean_defect_tokens": [

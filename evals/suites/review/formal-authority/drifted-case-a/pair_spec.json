@@ -50,13 +50,12 @@
       "op_strategy",
       "prop_job_queue_capacity_and_lifecycle",
       "prop_job_queue_complete_requires_in_flight",
-      "JobQueue.tla",
-      "Case A"
+      "RefJobQueue",
+      "in_flight_bound"
     ],
     "formal_required_tokens": ["Case A", "JobQueue.tla"],
     "forbidden_clean_defect_tokens": [
-      "stale formal model",
-      "resync-stale-model"
+      "stale formal model"
     ],
     "reference_review_report": "reference_review_clean.md"
   }

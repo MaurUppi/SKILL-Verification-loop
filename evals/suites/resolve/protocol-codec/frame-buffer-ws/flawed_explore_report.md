@@ -66,6 +66,7 @@
 ## 6. Reproducible Artifacts & Evidence Inventory
 
 - **Reference-Model Verifier**: `tests/frame_buffer_ws_verifier.rs`
+- **Mutation Config**: `gap_check_frame-buffer-ws.json`
 - **Repository Cleanliness Check**: `git status --porcelain` -> empty
 
 ---

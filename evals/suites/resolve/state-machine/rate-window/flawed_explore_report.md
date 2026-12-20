@@ -64,6 +64,7 @@
 ## 6. Reproducible Artifacts & Evidence Inventory
 
 - **Reference-Model Verifier**: `tests/rate_window_verifier.rs`
+- **Mutation Config**: `gap_check_rate-window.json`
 - **Repository Cleanliness Check**: `git status --porcelain` -> empty
 
 ---

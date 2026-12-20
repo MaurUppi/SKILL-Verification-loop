@@ -64,6 +64,7 @@
 ## 6. Reproducible Artifacts & Evidence Inventory
 
 - **Reference-Model Verifier**: `tests/tlv_framer_verifier.rs`
+- **Mutation Config**: `gap_check_tlv-framer.json`
 - **Repository Cleanliness Check**: `git status --porcelain` -> empty
 
 ---

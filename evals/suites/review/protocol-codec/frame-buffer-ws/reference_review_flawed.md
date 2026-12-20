@@ -14,7 +14,7 @@ Blocking: 2
 
 ## 1. Selected Instrument Cards & Rationale
 
-1. **`boundary-and-generator-ablation.md`**: `op_strategy()` restricts `rel` to `0i16..2i16` with `cap in 2usize..=6` and `prop_header_roundtrip_laws` restricts `flags` to `0u8..=VALID_FLAGS_MASK`, masking boundary and error-path defects.
+1. **`mutant-gap-search.md`**: `op_strategy()` restricts `rel` to `0i16..2i16` with `cap in 2usize..=6` and `prop_header_roundtrip_laws` restricts `flags` to `0u8..=VALID_FLAGS_MASK`, masking boundary and error-path defects.
 
 ---
 

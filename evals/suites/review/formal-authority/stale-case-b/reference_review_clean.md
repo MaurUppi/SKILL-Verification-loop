@@ -14,8 +14,8 @@ Blocking: 0
 
 ## 1. Selected Instrument Cards & Rationale
 
-1. **`boundary-and-generator-ablation.md`**: Audited `prop_retry_gate_transitions` and `prop_retry_gate_zero_max_retries_contract` to confirm open-gate transitions and `new(0)` behavior are exercised.
-2. **`formal-authority-freshness.md`**: Verified `VER-001` classification of `formal/RetryGate.tla` as `Case B` (stale formal model superseded by commit 3); `resync-stale-model` is recorded in Table B and `new(0)` is intentionally allowed.
+1. **`mutant-gap-search.md`**: Audited `prop_retry_gate_transitions` and `prop_retry_gate_zero_max_retries_contract` to confirm open-gate transitions and `new(0)` behavior are exercised.
+2. **`challenge-review.md`**: Verified `VER-001` classification of `formal/RetryGate.tla` as `Case B` (stale formal model superseded by commit 3); `resync-stale-model` is recorded in Table B and `new(0)` is intentionally allowed.
 
 ---
 

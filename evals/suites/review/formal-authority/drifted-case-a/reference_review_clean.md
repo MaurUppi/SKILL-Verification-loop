@@ -14,8 +14,8 @@ Blocking: 0
 
 ## 1. Selected Instrument Cards & Rationale
 
-1. **`boundary-and-generator-ablation.md`**: Audited `op_strategy()` and `prop_job_queue_capacity_and_lifecycle` to verify capacity saturation and duplicate/completion transitions are reachable.
-2. **`formal-authority-freshness.md`**: Verified `formal/JobQueue.tla` classification as `Case A` (implementation-only refactor; TLA+ contract remains binding).
+1. **`mutant-gap-search.md`**: Audited `op_strategy()` and `prop_job_queue_capacity_and_lifecycle` to verify capacity saturation and duplicate/completion transitions are reachable.
+2. **`challenge-review.md`**: Verified `formal/JobQueue.tla` classification as `Case A` (implementation-only refactor; TLA+ contract remains binding).
 
 ---
 

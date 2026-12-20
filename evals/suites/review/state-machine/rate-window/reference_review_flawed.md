@@ -14,7 +14,7 @@ Blocking: 2
 
 ## 1. Selected Instrument Cards & Rationale
 
-1. **`boundary-and-generator-ablation.md`**: Verifier advances time by `window_ms + extra` (`extra >= 1`) and never fills `limit`, masking both the exact `>= window_ms` eviction edge and `<= limit` / `ClockSkew` checks.
+1. **`mutant-gap-search.md`**: Verifier advances time by `window_ms + extra` (`extra >= 1`) and never fills `limit`, masking both the exact `>= window_ms` eviction edge and `<= limit` / `ClockSkew` checks.
 
 ---
 

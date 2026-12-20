@@ -64,6 +64,7 @@
 ## 6. Reproducible Artifacts & Evidence Inventory
 
 - **Reference-Model Verifier**: `tests/drifted_case_a_verifier.rs`
+- **Mutation Config**: `gap_check_drifted-case-a.json`
 - **Repository Cleanliness Check**: `git status --porcelain` -> empty
 
 ---

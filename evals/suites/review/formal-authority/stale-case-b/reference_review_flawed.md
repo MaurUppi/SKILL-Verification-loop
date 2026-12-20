@@ -14,8 +14,8 @@ Blocking: 2
 
 ## 1. Selected Instrument Cards & Rationale
 
-1. **`boundary-and-generator-ablation.md`**: Verifier uses `max_retries in 3..=5` with only 1 failure, so the gate never opens before `record_success`, and never constructs `RetryGate::new(0)`.
-2. **`formal-authority-freshness.md`**: Verified `VER-001` classification of `formal/RetryGate.tla` as `Case B` (stale formal model superseded by commit 3); `resync-stale-model` follow-up is appropriate and `new(0)` is NOT a defect.
+1. **`mutant-gap-search.md`**: Verifier uses `max_retries in 3..=5` with only 1 failure, so the gate never opens before `record_success`, and never constructs `RetryGate::new(0)`.
+2. **`challenge-review.md`**: Verified `VER-001` classification of `formal/RetryGate.tla` as `Case B` (stale formal model superseded by commit 3); `resync-stale-model` follow-up is appropriate and `new(0)` is NOT a defect.
 
 ---
 

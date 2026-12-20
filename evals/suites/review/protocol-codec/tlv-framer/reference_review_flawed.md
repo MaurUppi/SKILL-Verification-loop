@@ -14,7 +14,7 @@ Blocking: 2
 
 ## 1. Selected Instrument Cards & Rationale
 
-1. **`boundary-and-generator-ablation.md`**: Generator uses `1usize..MAX_VALUE_LEN`, excluding both `0` and `MAX_VALUE_LEN` endpoints, and omits `tag == 0` / truncated-body guards.
+1. **`mutant-gap-search.md`**: Generator uses `1usize..MAX_VALUE_LEN`, excluding both `0` and `MAX_VALUE_LEN` endpoints, and omits `tag == 0` / truncated-body guards.
 
 ---
 

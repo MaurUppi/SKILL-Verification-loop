@@ -14,7 +14,7 @@ Blocking: 0
 
 ## 1. Selected Instrument Cards & Rationale
 
-1. **`boundary-and-generator-ablation.md`**: Audited `prop_lease_table_state_machine` and `prop_lease_zero_ttl_rejected` to confirm advancing timestamps, `Op::Expire`, `LeaseError::Expired`, and `LeaseError::ZeroTtl` are all exercised.
+1. **`mutant-gap-search.md`**: Audited `prop_lease_table_state_machine` and `prop_lease_zero_ttl_rejected` to confirm advancing timestamps, `Op::Expire`, `LeaseError::Expired`, and `LeaseError::ZeroTtl` are all exercised.
 
 ---
 

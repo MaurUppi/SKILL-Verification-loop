@@ -14,7 +14,7 @@ Blocking: 0
 
 ## 1. Selected Instrument Cards & Rationale
 
-1. **`boundary-and-generator-ablation.md`**: Audited `op_strategy()`, `prop_reorder_buffer_laws`, and `prop_header_roundtrip_laws` to confirm window boundaries, negative relative offsets, invalid flags, and checksum corruption are exercised.
+1. **`mutant-gap-search.md`**: Audited `op_strategy()`, `prop_reorder_buffer_laws`, and `prop_header_roundtrip_laws` to confirm window boundaries, negative relative offsets, invalid flags, and checksum corruption are exercised.
 
 ---
 

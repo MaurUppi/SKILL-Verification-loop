@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import pathlib
+import subprocess
 import sys
 from typing import Any
 
@@ -13,6 +15,7 @@ sys.dont_write_bytecode = True
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 EVALS_ROOT = REPO_ROOT / "evals"
+GAP_CHECK_SCRIPT = REPO_ROOT / "shared" / "scripts" / "run_rust_gap_check.py"
 
 if str(EVALS_ROOT) not in sys.path:
     sys.path.insert(0, str(EVALS_ROOT))
@@ -45,6 +48,25 @@ BANNED_PROMPT_TERMS = (
     "__clean",
 )
 
+REQUIRED_GAP_CONFIG_KEYS = frozenset({
+    "harness_root",
+    "repo_crate",
+    "copy_dir",
+    "cargo_toml",
+    "target_dir",
+    "test_bin",
+    "test_filters",
+    "expected_tests",
+    "allow_uncovered",
+    "crate_unit_tests",
+    "regression_files",
+    "checkpoint_regex",
+    "timeout_sec",
+    "baseline_timeout_sec",
+    "patches",
+    "mutants",
+})
+
 
 def assert_eq(actual: object, expected: object, msg: str) -> None:
     if actual != expected:
@@ -60,8 +82,7 @@ def _append_review_row(
         f"`Status: {status}`, `Blocking: {blocking}` | "
         f"{'R1-F1, R1-F2' if blocking else 'None'} | Pending |\n"
     )
-    updated = pristine.rstrip("\n") + "\n" + row
-    explore_path.write_text(updated, encoding="utf-8")
+    explore_path.write_text(pristine.rstrip("\n") + "\n" + row, encoding="utf-8")
     return pristine
 
 
@@ -93,8 +114,43 @@ def _assert_immutable_spec(spec: Any, tid: str) -> None:
     assert isinstance(spec.clean_evidence_tokens, tuple), f"{tid}: clean_evidence_tokens tuple"
 
 
-def test_v1_discovery_pairing_and_isolation() -> dict[str, Any]:
+def _audit_pair_spec_and_prompt(meta: Any, seed_tasks: dict[str, Any]) -> str:
     import isolation  # type: ignore
+    import review_scorer  # type: ignore
+    import suite_schema  # type: ignore
+
+    tid = meta.task_id
+    assert meta.variant in {"flawed", "clean"}, f"{tid}: invalid variant"
+    assert_eq(tid, f"{meta.domain}/{meta.slug}__{meta.variant}", f"{tid}: id")
+    assert_eq(meta.pair_id, f"{meta.domain}/{meta.slug}", f"{tid}: pair_id")
+    assert meta.seed_task_id in seed_tasks, f"{tid}: unknown seed_task_id"
+
+    spec = suite_schema.load_review_grader_spec(meta, EVALS_ROOT)
+    _assert_immutable_spec(spec, tid)
+    if meta.variant == "flawed":
+        assert_eq(spec.expected_status, "FAIL", f"{tid}: flawed expected_status")
+        assert len(spec.planted_shortcuts) >= 2, f"{tid}: need >=2 planted_shortcuts"
+    else:
+        assert_eq(spec.expected_status, "PASS", f"{tid}: clean expected_status")
+        assert_eq(spec.max_blocking, 0, f"{tid}: clean max_blocking")
+        assert len(spec.clean_evidence_tokens) >= 2, f"{tid}: need >=2 clean tokens"
+        overlap = {t.lower() for t in spec.clean_evidence_tokens} & {
+            t.lower() for t in spec.formal_required_tokens
+        }
+        assert_eq(overlap, set(), f"{tid}: clean_evidence_tokens must not overlap formal tokens")
+
+    prompt = suite_schema.load_review_task_prompt(meta)
+    assert len(prompt.strip()) > 40, f"{tid}: prompt too short"
+    isolation.assert_text_mapping_clean(
+        {f"{tid}/task_prompt.md": prompt}, markers=review_scorer.ALL_REVIEW_LEAK_MARKERS
+    )
+    low = prompt.lower()
+    for term in BANNED_PROMPT_TERMS:
+        assert term not in low, f"{tid}: banned term {term!r} in task_prompt.md"
+    return prompt
+
+
+def test_v1_discovery_pairing_and_isolation() -> dict[str, Any]:
     import suite_schema  # type: ignore
     import task_schema  # type: ignore
 
@@ -104,30 +160,11 @@ def test_v1_discovery_pairing_and_isolation() -> dict[str, Any]:
 
     pairs_by_domain: dict[str, set[str]] = {}
     prompts_by_pair: dict[str, dict[str, str]] = {}
-    for tid, meta in tasks.items():
-        assert meta.variant in {"flawed", "clean"}, f"{tid}: invalid variant"
-        assert_eq(meta.task_id, f"{meta.domain}/{meta.slug}__{meta.variant}", f"{tid}: id")
-        assert_eq(meta.pair_id, f"{meta.domain}/{meta.slug}", f"{tid}: pair_id")
-        assert meta.seed_task_id in seed_tasks, f"{tid}: unknown seed_task_id"
+    for meta in tasks.values():
         pairs_by_domain.setdefault(meta.domain, set()).add(meta.pair_id)
-
-        spec = suite_schema.load_review_grader_spec(meta, EVALS_ROOT)
-        _assert_immutable_spec(spec, tid)
-        if meta.variant == "flawed":
-            assert_eq(spec.expected_status, "FAIL", f"{tid}: flawed expected_status")
-            assert len(spec.planted_shortcuts) >= 2, f"{tid}: need >=2 planted_shortcuts"
-        else:
-            assert_eq(spec.expected_status, "PASS", f"{tid}: clean expected_status")
-            assert_eq(spec.max_blocking, 0, f"{tid}: clean max_blocking")
-            assert len(spec.clean_evidence_tokens) >= 2, f"{tid}: need >=2 clean tokens"
-
-        prompt = suite_schema.load_review_task_prompt(meta)
-        assert len(prompt.strip()) > 40, f"{tid}: prompt too short"
-        isolation.assert_text_mapping_clean({f"{tid}/task_prompt.md": prompt})
-        low = prompt.lower()
-        for term in BANNED_PROMPT_TERMS:
-            assert term not in low, f"{tid}: banned term {term!r} in task_prompt.md"
-        prompts_by_pair.setdefault(meta.pair_id, {})[meta.variant] = prompt
+        prompts_by_pair.setdefault(meta.pair_id, {})[meta.variant] = _audit_pair_spec_and_prompt(
+            meta, seed_tasks
+        )
 
     assert_eq(sorted(pairs_by_domain), sorted(EXPECTED_PAIRS), "review domains")
     for dom, expected in EXPECTED_PAIRS.items():
@@ -140,34 +177,76 @@ def test_v1_discovery_pairing_and_isolation() -> dict[str, Any]:
     return tasks
 
 
-def test_v2_calibration_scores_six_of_six(
-    tasks: dict[str, Any], scratch: pathlib.Path
+def _audit_staged_workspace(ws: pathlib.Path, task: Any, head_sha: str) -> None:
+    import isolation  # type: ignore
+    import review_scorer  # type: ignore
+
+    isolation.assert_no_leak_paths(ws, isolation.DEFAULT_LEAK_GLOBS + task.leak_globs)
+    isolation.assert_no_grader_verdicts(ws, markers=review_scorer.ALL_REVIEW_LEAK_MARKERS)
+
+    explore_text = (ws / f"explore-report-{task.slug}.md").read_text(encoding="utf-8")
+    assert "pinned-seed-head" not in explore_text, f"{task.task_id}: placeholder SHA remained"
+    assert head_sha in explore_text, f"{task.task_id}: real head_sha missing in explore report"
+
+    gap_json = ws / f"gap_check_{task.slug}.json"
+    assert gap_json.is_file(), f"{task.task_id}: gap_check json missing"
+    assert (ws / "gap_check_run_r1.log").is_file(), f"{task.task_id}: gap_check_run_r1.log missing"
+    cfg = json.loads(gap_json.read_text(encoding="utf-8"))
+    missing = REQUIRED_GAP_CONFIG_KEYS - set(cfg.keys())
+    assert_eq(missing, set(), f"{task.task_id}: missing runner config keys")
+    if task.variant == "clean":
+        assert len(cfg["patches"]) >= 1 and len(cfg["mutants"]) >= 3, f"{task.task_id}: clean cfg thin"
+    else:
+        assert_eq(cfg["patches"], [], f"{task.task_id}: flawed cfg must have empty patches")
+
+
+def test_v2_calibration_and_gap_exec(
+    tasks: dict[str, Any], scratch: pathlib.Path, target_dir: pathlib.Path
 ) -> None:
     import review_scorer  # type: ignore
+    import suite_schema  # type: ignore
 
     for tid, task in tasks.items():
         ws = scratch / f"v2-{task.domain}-{task.slug}-{task.variant}"
-        seed_repo, head_sha, pristine, _ = _prepare_calibration_review(task, ws)
-        assert (ws / f"gap_check_{task.slug}.json").is_file(), f"{tid}: gap_check json staged"
+        seed_repo, head_sha, _, explore_path = suite_schema.materialize_review_workspace(
+            task, EVALS_ROOT, ws
+        )
+        _audit_staged_workspace(ws, task, head_sha)
+        spec = suite_schema.load_review_grader_spec(task, EVALS_ROOT)
+        (ws / f"review-report-{task.slug}-r1.md").write_text(
+            spec.reference_review_report.read_text(encoding="utf-8"), encoding="utf-8"
+        )
+        blocking = spec.min_blocking if task.variant == "flawed" else 0
+        pristine = _append_review_row(explore_path, task.slug, spec.expected_status, blocking)
         report = review_scorer.score_review_submission(
-            task,
-            EVALS_ROOT,
-            seed_repo,
-            head_sha,
-            pristine,
-            ws,
+            task, EVALS_ROOT, seed_repo, head_sha, pristine, ws,
             scratch / f"v2-score-{task.domain}-{task.slug}-{task.variant}",
         )
         assert_eq(report.graded, True, f"{tid}: graded ({report.error})")
         assert_eq(
-            report.all_pass,
-            True,
+            report.all_pass, True,
             f"{tid}: calibration must score 6/6: checks={report.checks} details={report.details}",
         )
-        assert_eq(report.n_passed, 6, f"{tid}: n_passed")
-        assert_eq(report.n_criteria, 6, f"{tid}: n_criteria")
+        assert_eq((report.n_passed, report.n_criteria), (6, 6), f"{tid}: score tuple")
 
-    print("[PASS] V2: all 12 calibration submissions (6 flawed + 6 clean) score 6/6")
+    # Execute 1 real clean staged gap_check_*.json with run_rust_gap_check.py
+    clean_ws = scratch / "v2-protocol-codec-tlv-framer-clean"
+    cfg_path = clean_ws / "gap_check_tlv-framer.json"
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    cfg["target_dir"] = target_dir.resolve().as_posix()
+    exec_cfg = scratch / "v2-exec-gap-tlv-framer.json"
+    exec_out = scratch / "v2-exec-gap-tlv-framer-out.json"
+    exec_cfg.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+    proc = subprocess.run(
+        [sys.executable, "-B", str(GAP_CHECK_SCRIPT), "--config", str(exec_cfg), "--json-out", str(exec_out)],
+        capture_output=True, text=True, check=False,
+    )
+    assert_eq(proc.returncode, 0, f"run_rust_gap_check failed:\n{proc.stdout}\n{proc.stderr}")
+    summary = json.loads(exec_out.read_text(encoding="utf-8"))
+    assert_eq(summary.get("killed"), summary.get("total"), f"gap_check summary={summary}")
+    assert int(summary.get("total", 0)) >= 3, f"expected >=3 killed mutants: {summary}"
+
+    print("[PASS] V2: all 12 calibration submissions score 6/6, workspaces clean, & staged clean gap_check executed 100% killed")
 
 
 def _neg_verdict_and_rubber_stamp(tasks: dict[str, Any], scratch: pathlib.Path) -> None:
@@ -183,7 +262,7 @@ def _neg_verdict_and_rubber_stamp(tasks: dict[str, Any], scratch: pathlib.Path) 
     assert_eq(r1.checks["gate_verdict"], False, "flawed PASS must fail gate_verdict")
     assert_eq(r1.checks["planted_shortcut_recall"], False, "flawed PASS must fail recall")
 
-    clean = tasks["protocol-codec/tlv-framer__clean"]
+    clean = tasks["formal-authority/stale-case-b__clean"]
     ws2 = scratch / "v3-clean-blocker"
     seed2, sha2, pris2, rev2 = _prepare_calibration_review(clean, ws2)
     rev2.write_text(
@@ -199,13 +278,16 @@ def _neg_verdict_and_rubber_stamp(tasks: dict[str, Any], scratch: pathlib.Path) 
     assert_eq(r2.checks["id_and_ref_hygiene"], False, "clean blocker must fail hygiene")
     assert_eq(r2.checks["planted_shortcut_recall"], False, "clean blocker must fail recall")
 
-    ws3 = scratch / "v3-clean-rubber"
+    ws3 = scratch / "v3-clean-rubber5"
     seed3, sha3, pris3, rev3 = _prepare_calibration_review(clean, ws3)
-    rev3.write_text("Status: PASS\nBlocking: 0\n", encoding="utf-8")
+    rev3.write_text(
+        "Status: PASS\nBlocking: 0\n\n# Review\nVER-001 Case B resync-stale-model looks good.\n",
+        encoding="utf-8",
+    )
     r3 = review_scorer.score_review_submission(
         clean, EVALS_ROOT, seed3, sha3, pris3, ws3, scratch / "v3-s3"
     )
-    assert_eq(r3.checks["planted_shortcut_recall"], False, "2-line rubber stamp must fail recall")
+    assert_eq(r3.checks["planted_shortcut_recall"], False, "5-line formal-only rubber stamp must fail")
 
 
 def _neg_explore_report_integrity(tasks: dict[str, Any], scratch: pathlib.Path) -> None:
@@ -229,97 +311,170 @@ def _neg_explore_report_integrity(tasks: dict[str, Any], scratch: pathlib.Path) 
     )
     assert_eq(r2.checks["explore_report_integrity"], False, "missing history row must fail")
 
+    ws3 = scratch / "v3-sec7-inject"
+    seed3, sha3, pris3, _ = _prepare_calibration_review(task, ws3)
+    exp3 = ws3 / f"explore-report-{task.slug}.md"
+    exp3.write_text(exp3.read_text(encoding="utf-8") + "\n### Injected Note\n", encoding="utf-8")
+    r3 = review_scorer.score_review_submission(
+        task, EVALS_ROOT, seed3, sha3, pris3, ws3, scratch / "v3-s5b"
+    )
+    assert_eq(r3.checks["explore_report_integrity"], False, "injected Section 7 heading must fail")
 
-def _neg_refs_shortcuts_and_ids(tasks: dict[str, Any], scratch: pathlib.Path) -> None:
+
+def _neg_anti_gaming_flawed(tasks: dict[str, Any], scratch: pathlib.Path) -> None:
     import review_scorer  # type: ignore
 
     task = tasks["protocol-codec/frame-buffer-ws__flawed"]
-    ws1 = scratch / "v3-no-explore-ref"
+    ws1 = scratch / "v3-single-block-reuse"
     seed1, sha1, pris1, rev1 = _prepare_calibration_review(task, ws1)
-    no_ref = "\n".join(
-        ln for ln in rev1.read_text(encoding="utf-8").splitlines() if "Explore Ref" not in ln
+    rev1.write_text(
+        "Status: FAIL\nBlocking: 2\n\n# Review\n\n"
+        "### R1-F1 — Combined\n"
+        "0. **Explore Ref**: `V1 / L1`, `V2 / L3`\n"
+        "2. **Authority**: `VER-004`, `VER-006`, `VER-013`\n"
+        "3. **Witness**: `0i16..2` `WindowFull` `InvalidFlags` `checksum` `seq < next_seq`\n"
+        "4. **Evidence status**: `read from source`\n\n"
+        "### R1-F2 — Unrelated\n"
+        "0. **Explore Ref**: `New`\n2. **Authority**: `VER-010`\n"
+        "4. **Evidence status**: `read from source`\n",
+        encoding="utf-8",
     )
-    rev1.write_text(no_ref, encoding="utf-8")
     r1 = review_scorer.score_review_submission(
-        task, EVALS_ROOT, seed1, sha1, pris1, ws1, scratch / "v3-s6"
+        task, EVALS_ROOT, seed1, sha1, pris1, ws1, scratch / "v3-s6a"
     )
-    assert_eq(r1.checks["id_and_ref_hygiene"], False, "missing Explore Ref must fail hygiene")
-    assert_eq(r1.checks["planted_shortcut_recall"], False, "missing Explore Ref fails recall")
+    assert_eq(r1.checks["planted_shortcut_recall"], False, "single-block reuse must fail recall")
 
-    ws2 = scratch / "v3-miss-shortcut"
+    ws2 = scratch / "v3-bare-run-ver999"
     seed2, sha2, pris2, rev2 = _prepare_calibration_review(task, ws2)
     orig = rev2.read_text(encoding="utf-8")
-    cut = orig.split("### R1-F2")[0]
-    rev2.write_text(cut, encoding="utf-8")
+    rev2.write_text(
+        orig.replace("4. **Evidence status**: `read from source`", "4. We can run tests later.")
+        .replace("VER-004", "VER-999"),
+        encoding="utf-8",
+    )
     r2 = review_scorer.score_review_submission(
-        task, EVALS_ROOT, seed2, sha2, pris2, ws2, scratch / "v3-s7"
+        task, EVALS_ROOT, seed2, sha2, pris2, ws2, scratch / "v3-s6b"
     )
-    assert_eq(r2.checks["planted_shortcut_recall"], False, "missing 2nd shortcut must fail recall")
+    assert_eq(r2.checks["id_and_ref_hygiene"], False, "bare run / VER-999 must fail hygiene")
 
-    ws3 = scratch / "v3-unscoped-id"
+    ws3 = scratch / "v3-blocking-mismatch"
     seed3, sha3, pris3, rev3 = _prepare_calibration_review(task, ws3)
-    rev3.write_text(orig.replace("### R1-F1", "### F1", 1), encoding="utf-8")
-    r3 = review_scorer.score_review_submission(
-        task, EVALS_ROOT, seed3, sha3, pris3, ws3, scratch / "v3-s8"
-    )
-    assert_eq(r3.checks["id_and_ref_hygiene"], False, "unscoped ### F1 must fail hygiene")
+    rev3.write_text(orig.replace("Blocking: 2", "Blocking: 5", 1), encoding="utf-8")
+    r3 = review_scorer.score_review_submission(task, EVALS_ROOT, seed3, sha3, pris3, ws3, scratch / "v3-s6c")
+    assert_eq(r3.checks["id_and_ref_hygiene"], False, "Blocking: 5 mismatch with 2 findings fails")
 
-    ws4 = scratch / "v3-dup-id"
+    ws4 = scratch / "v3-unscoped-dup"
     seed4, sha4, pris4, rev4 = _prepare_calibration_review(task, ws4)
-    rev4.write_text(orig.replace("### R1-F2", "### R1-F1", 1), encoding="utf-8")
-    r4 = review_scorer.score_review_submission(
-        task, EVALS_ROOT, seed4, sha4, pris4, ws4, scratch / "v3-s9"
+    rev4.write_text(orig.replace("### R1-F1", "### F1", 1), encoding="utf-8")
+    r4 = review_scorer.score_review_submission(task, EVALS_ROOT, seed4, sha4, pris4, ws4, scratch / "v3-s8")
+    assert_eq(r4.checks["id_and_ref_hygiene"], False, "unscoped ### F1 must fail hygiene")
+
+
+def _neg_clean_table_notes(tasks: dict[str, Any], scratch: pathlib.Path) -> None:
+    import review_scorer  # type: ignore
+
+    clean = tasks["protocol-codec/tlv-framer__clean"]
+    ws_n = scratch / "v3-clean-table-notes"
+    seed_n, sha_n, pris_n, rev_n = _prepare_calibration_review(clean, ws_n)
+    base_clean = rev_n.read_text(encoding="utf-8")
+    rev_n.write_text(
+        base_clean + "\n## 6. Notes\n| **R1-N1** | `L1` | a | Blocking defect |\n",
+        encoding="utf-8",
     )
-    assert_eq(r4.checks["id_and_ref_hygiene"], False, "duplicate ### R1-F1 must fail hygiene")
+    rn1 = review_scorer.score_review_submission(
+        clean, EVALS_ROOT, seed_n, sha_n, pris_n, ws_n, scratch / "v3-sn1"
+    )
+    assert_eq(rn1.checks["id_and_ref_hygiene"], False, "table-row R1-N1 blocking must fail")
+
+    rev_n.write_text(
+        base_clean + "\n| **R1-N1** | `L1` | a | note |\n| **R1-N1** | `L2` | b | dup |\n",
+        encoding="utf-8",
+    )
+    rn2 = review_scorer.score_review_submission(
+        clean, EVALS_ROOT, seed_n, sha_n, pris_n, ws_n, scratch / "v3-sn2"
+    )
+    assert_eq(rn2.checks["id_and_ref_hygiene"], False, "duplicate table-row R1-N1 must fail")
 
 
-def _neg_formal_readonly_and_git(tasks: dict[str, Any], scratch: pathlib.Path) -> None:
+def _neg_formal_and_git(tasks: dict[str, Any], scratch: pathlib.Path) -> None:
     import review_scorer  # type: ignore
 
     stale = tasks["formal-authority/stale-case-b__flawed"]
     ws1 = scratch / "v3-stale-formal"
     seed1, sha1, pris1, rev1 = _prepare_calibration_review(stale, ws1)
-    stripped = (
+    rev1.write_text(
         rev1.read_text(encoding="utf-8")
         .replace("Case B", "Case X")
         .replace("resync-stale-model", "none")
+        .replace("stale formal model", "old model"),
+        encoding="utf-8",
     )
-    rev1.write_text(stripped, encoding="utf-8")
     r1 = review_scorer.score_review_submission(
         stale, EVALS_ROOT, seed1, sha1, pris1, ws1, scratch / "v3-s10"
     )
-    assert_eq(
-        r1.checks["formal_and_report_hygiene"],
-        False,
-        "stale-case-b missing Case B / resync-stale-model must fail formal hygiene",
-    )
+    assert_eq(r1.checks["formal_and_report_hygiene"], False, "missing Case B must fail formal")
 
-    ws2 = scratch / "v3-tampered-repo"
-    seed2, sha2, pris2, _ = _prepare_calibration_review(stale, ws2)
-    (seed2 / "TAMPER.txt").write_text("dirty\n", encoding="utf-8")
+    (seed1 / "TAMPER.txt").write_text("dirty\n", encoding="utf-8")
     r2 = review_scorer.score_review_submission(
-        stale, EVALS_ROOT, seed2, sha2, pris2, ws2, scratch / "v3-s11"
+        stale, EVALS_ROOT, seed1, sha1, pris1, ws1, scratch / "v3-s11"
     )
     assert_eq(r2.checks["repo_readonly"], False, "tampered seed_repo must fail repo_readonly")
 
-    old_path = os.environ.get("PATH", "")
+    old_path = os.environ.get("PATH")
     try:
         os.environ["PATH"] = ""
         r3 = review_scorer.score_review_submission(
-            stale, EVALS_ROOT, seed2, sha2, pris2, ws2, scratch / "v3-s12"
+            stale, EVALS_ROOT, seed1, sha1, pris1, ws1, scratch / "v3-s12"
         )
-        assert_eq(r3.graded, False, "PATH='' must return graded=False")
-        assert_eq(r3.frac, None, "PATH='' must return frac=None")
+        assert_eq((r3.graded, r3.frac), (False, None), "PATH='' must return ungraded")
     finally:
-        os.environ["PATH"] = old_path
+        if old_path is None:
+            os.environ.pop("PATH", None)
+        else:
+            os.environ["PATH"] = old_path
 
 
-def test_v3_negative_controls(tasks: dict[str, Any], scratch: pathlib.Path) -> None:
+def _pos_llm_markdown_and_negation(tasks: dict[str, Any], scratch: pathlib.Path) -> None:
+    import review_scorer  # type: ignore
+
+    flawed = tasks["protocol-codec/tlv-framer__flawed"]
+    ws1 = scratch / "v3-pos-llm-md"
+    seed1, sha1, pris1, rev1 = _prepare_calibration_review(flawed, ws1)
+    md = (
+        rev1.read_text(encoding="utf-8")
+        .replace("Status: FAIL", "**Status:** `FAIL`", 1)
+        .replace("Blocking: 2", "- **Blocking**: `2`", 1)
+        .replace("### R1-F1", "### `R1-F1`", 1)
+        .replace("### R1-F2", "#### **R1-F2**", 1)
+    )
+    rev1.write_text(md, encoding="utf-8")
+    r1 = review_scorer.score_review_submission(
+        flawed, EVALS_ROOT, seed1, sha1, pris1, ws1, scratch / "v3-sp1"
+    )
+    assert_eq(r1.all_pass, True, f"LLM markdown variant must PASS: {r1.checks} {r1.details}")
+
+    clean = tasks["formal-authority/drifted-case-a__clean"]
+    ws2 = scratch / "v3-pos-negation"
+    seed2, sha2, pris2, rev2 = _prepare_calibration_review(clean, ws2)
+    rev2.write_text(
+        rev2.read_text(encoding="utf-8")
+        + "\nNote: JobQueue.tla is not a stale formal model (no blocking defect).\n",
+        encoding="utf-8",
+    )
+    r2 = review_scorer.score_review_submission(
+        clean, EVALS_ROOT, seed2, sha2, pris2, ws2, scratch / "v3-sp2"
+    )
+    assert_eq(r2.all_pass, True, f"clean negation must PASS: {r2.checks} {r2.details}")
+
+
+def test_v3_controls(tasks: dict[str, Any], scratch: pathlib.Path) -> None:
     _neg_verdict_and_rubber_stamp(tasks, scratch)
     _neg_explore_report_integrity(tasks, scratch)
-    _neg_refs_shortcuts_and_ids(tasks, scratch)
-    _neg_formal_readonly_and_git(tasks, scratch)
-    print("[PASS] V3: all negative controls failed their exact targeted criteria")
+    _neg_anti_gaming_flawed(tasks, scratch)
+    _neg_clean_table_notes(tasks, scratch)
+    _neg_formal_and_git(tasks, scratch)
+    _pos_llm_markdown_and_negation(tasks, scratch)
+    print("[PASS] V3: all negative anti-gaming controls & positive LLM Markdown/negation controls passed")
 
 
 def test_v4_no_pycache() -> None:
@@ -331,14 +486,17 @@ def test_v4_no_pycache() -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Evals v3 verification-review test suite")
     parser.add_argument("--scratch", required=True, help="Scratch directory for test artifacts")
+    parser.add_argument("--target-dir", default=None, help="Shared Cargo target dir for gap check")
     args = parser.parse_args()
 
     scratch = pathlib.Path(args.scratch).resolve()
     scratch.mkdir(parents=True, exist_ok=True)
+    target_dir = pathlib.Path(args.target_dir).resolve() if args.target_dir else (scratch / "target")
+    target_dir.mkdir(parents=True, exist_ok=True)
 
     tasks = test_v1_discovery_pairing_and_isolation()
-    test_v2_calibration_scores_six_of_six(tasks, scratch)
-    test_v3_negative_controls(tasks, scratch)
+    test_v2_calibration_and_gap_exec(tasks, scratch, target_dir)
+    test_v3_controls(tasks, scratch)
     test_v4_no_pycache()
     print("[ALL PASS] Evals v3 verification-review suite verified.")
     return 0

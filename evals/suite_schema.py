@@ -9,7 +9,7 @@ import shutil
 import sys
 import tomllib
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from types import MappingProxyType
 from typing import Any
 
@@ -88,9 +88,10 @@ def _load_json_object(path: pathlib.Path) -> dict[str, Any]:
 def _resolve_artifact_path(
     raw: dict[str, Any], key: str, default_rel: str, task_dir: pathlib.Path, ctx: str
 ) -> pathlib.Path:
+    resolved_dir = task_dir.resolve()
     rel = _require_safe_rel_path(raw, key, ctx) if key in raw else default_rel
-    path = (task_dir / rel).resolve()
-    if not path.is_relative_to(task_dir):
+    path = (resolved_dir / rel).resolve()
+    if not path.is_relative_to(resolved_dir):
         raise ValueError(f"{ctx}: '{key}' escapes task directory: {rel!r}")
     if not path.is_file():
         raise FileNotFoundError(f"{ctx}: required artifact missing: {rel}")
@@ -268,34 +269,56 @@ def _read_crate_package_meta(crate_dir: pathlib.Path) -> tuple[str, str]:
     return pkg["name"], eff_edition
 
 
-def materialize_resolve_workspace(
-    task: ResolveTaskMeta, evals_root: pathlib.Path, out_dir: pathlib.Path
-) -> tuple[pathlib.Path, str, pathlib.Path]:
+def _init_eval_workspace(
+    task_id: str,
+    seed_task_id: str,
+    slug: str,
+    pkg_prefix: str,
+    evals_root: pathlib.Path,
+    out_dir: pathlib.Path,
+) -> tuple[task_schema.TaskMeta, pathlib.Path, str, pathlib.Path]:
     resolved_root = evals_root.resolve()
     resolved_out = out_dir.resolve()
     build_seed_repo.rmtree_safe(resolved_out)
     (resolved_out / "tests").mkdir(parents=True, exist_ok=True)
 
     seed_tasks = task_schema.discover_tasks(resolved_root)
-    if task.seed_task_id not in seed_tasks:
-        raise ValueError(f"{task.task_id}: unknown seed_task_id '{task.seed_task_id}'")
-    seed_task = seed_tasks[task.seed_task_id]
-    seed_repo = build_seed_repo.build_task_seed_repo(task.seed_task_id, resolved_out / "seed_repo")
+    if seed_task_id not in seed_tasks:
+        raise ValueError(f"{task_id}: unknown seed_task_id '{seed_task_id}'")
+    seed_task = seed_tasks[seed_task_id]
+    seed_repo = build_seed_repo.build_task_seed_repo(seed_task_id, resolved_out / "seed_repo")
     head_sha = build_seed_repo._git_stdout(seed_repo, "rev-parse", "HEAD")
 
     crate_dir = (seed_repo / seed_task.repo_crate_rel).resolve()
     crate_name, edition = _read_crate_package_meta(crate_dir)
     (resolved_out / "Cargo.toml").write_text(
-        f'[package]\nname = "resolve-eval-{task.slug}"\nversion = "0.1.0"\nedition = "{edition}"\n\n'
+        f'[package]\nname = "{pkg_prefix}-{slug}"\nversion = "0.1.0"\nedition = "{edition}"\n\n'
         f'[dependencies]\n{crate_name} = {{ path = "{crate_dir.as_posix()}" }}\n\n'
         '[dev-dependencies]\nproptest = "1"\n',
         encoding="utf-8",
     )
+    spot = slug.replace("-", "_")
+    return seed_task, seed_repo, head_sha, resolved_out / "tests" / f"{spot}_verifier.rs"
 
-    spot = task.slug.replace("-", "_")
-    verifier_path = resolved_out / "tests" / f"{spot}_verifier.rs"
+
+def _stage_explore_report(
+    src_report: pathlib.Path, dst_report: pathlib.Path, head_sha: str
+) -> None:
+    text = src_report.read_text(encoding="utf-8").replace("pinned-seed-head", head_sha)
+    dst_report.write_text(text, encoding="utf-8")
+
+
+def materialize_resolve_workspace(
+    task: ResolveTaskMeta, evals_root: pathlib.Path, out_dir: pathlib.Path
+) -> tuple[pathlib.Path, str, pathlib.Path]:
+    resolved_out = out_dir.resolve()
+    _, seed_repo, head_sha, verifier_path = _init_eval_workspace(
+        task.task_id, task.seed_task_id, task.slug, "resolve-eval", evals_root, resolved_out
+    )
     shutil.copyfile(task.flawed_verifier, verifier_path)
-    shutil.copyfile(task.flawed_explore_report, resolved_out / f"explore-report-{task.slug}.md")
+    _stage_explore_report(
+        task.flawed_explore_report, resolved_out / f"explore-report-{task.slug}.md", head_sha
+    )
     shutil.copyfile(task.raw_review_r1, resolved_out / f"review-report-{task.slug}-r1.md")
     return seed_repo, head_sha, verifier_path
 
@@ -472,6 +495,24 @@ def _require_non_neg_int(raw: dict[str, Any], key: str, ctx: str) -> int:
     return val
 
 
+def _validate_review_variant_invariants(
+    variant: str,
+    max_b: int,
+    shortcuts: tuple[PlantedShortcut, ...],
+    clean_tokens: tuple[str, ...],
+    ctx: str,
+) -> None:
+    if variant == "flawed" and not shortcuts:
+        raise ValueError(f"{ctx}: flawed variant requires non-empty 'planted_shortcuts'")
+    if variant == "clean":
+        if shortcuts:
+            raise ValueError(f"{ctx}: clean variant must have empty 'planted_shortcuts'")
+        if max_b != 0:
+            raise ValueError(f"{ctx}: clean variant must have max_blocking == 0")
+        if len(clean_tokens) < 2:
+            raise ValueError(f"{ctx}: clean variant requires >= 2 'clean_evidence_tokens'")
+
+
 def load_review_grader_spec(
     task: ReviewTaskMeta, evals_root: pathlib.Path | None = None
 ) -> ReviewGraderSpec:
@@ -481,8 +522,7 @@ def load_review_grader_spec(
     if not spec_path.is_file():
         raise FileNotFoundError(f"Pair spec not found for {task.task_id}: {spec_path}")
     ctx = f"{spec_path.as_posix()}[{task.variant}]"
-    raw_pair = _load_json_object(spec_path)
-    raw = raw_pair.get(task.variant)
+    raw = _load_json_object(spec_path).get(task.variant)
     if not isinstance(raw, dict):
         raise ValueError(f"{ctx}: missing variant spec")
 
@@ -494,21 +534,21 @@ def load_review_grader_spec(
     if min_b > max_b:
         raise ValueError(f"{ctx}: min_blocking ({min_b}) > max_blocking ({max_b})")
 
-    default_ref = f"reference_review_{task.variant}.md"
     ref_path = _resolve_artifact_path(
-        raw, "reference_review_report", default_ref, task.task_dir, ctx
+        raw, "reference_review_report", f"reference_review_{task.variant}.md", task.task_dir, ctx
     )
     if evals_root is not None and not ref_path.is_relative_to(evals_root.resolve()):
         raise ValueError(f"{ctx}: reference_review_report escapes evals_root")
 
+    shortcuts = _parse_planted_shortcuts(raw.get("planted_shortcuts"), ctx)
+    clean_tokens = _require_str_tuple(raw, "clean_evidence_tokens", ctx) if "clean_evidence_tokens" in raw else ()
+    _validate_review_variant_invariants(task.variant, max_b, shortcuts, clean_tokens, ctx)
     return ReviewGraderSpec(
         expected_status=status,
         min_blocking=min_b,
         max_blocking=max_b,
-        planted_shortcuts=_parse_planted_shortcuts(raw.get("planted_shortcuts"), ctx),
-        clean_evidence_tokens=_require_str_tuple(raw, "clean_evidence_tokens", ctx)
-        if "clean_evidence_tokens" in raw
-        else (),
+        planted_shortcuts=shortcuts,
+        clean_evidence_tokens=clean_tokens,
         formal_required_tokens=_require_str_tuple(raw, "formal_required_tokens", ctx)
         if "formal_required_tokens" in raw
         else (),
@@ -520,67 +560,68 @@ def load_review_grader_spec(
 
 
 def _write_staged_gap_check(
-    out_dir: pathlib.Path, task: ReviewTaskMeta, crate_name: str, spot: str
+    out_dir: pathlib.Path,
+    task: ReviewTaskMeta,
+    seed_task: task_schema.TaskMeta,
+    seed_spec: task_schema.GraderSpec,
+    seed_repo: pathlib.Path,
+    spot: str,
 ) -> None:
-    if task.variant == "flawed":
-        payload = {
-            "spot": spot,
-            "crate": crate_name,
-            "test_bin": f"{spot}_verifier",
-            "baseline_green": True,
-            "cases": 32,
-            "mutants": [
-                {"id": "M01_smoke_panic", "status": "killed", "killed_by": f"{spot}_verifier"},
-            ],
-            "summary": {"killed": 1, "total": 1, "gaps": 0, "non_kills": 0},
-        }
+    ws_root = (seed_repo / seed_task.workspace_root_rel).resolve()
+    repo_crate = (seed_repo / seed_task.repo_crate_rel).resolve()
+    if task.variant == "clean":
+        patches = [asdict(p) for p in seed_spec.ground_truth_patches]
+        mutants = [asdict(m) for m in seed_spec.hidden_mutants]
+        log_line = f"Summary: killed={len(mutants)}/{len(mutants)}, gaps=0, non_kills=0, uncovered=0\n"
     else:
-        payload = {
-            "spot": spot,
-            "crate": crate_name,
-            "test_bin": f"{spot}_verifier",
-            "baseline_green": True,
-            "cases": 64,
-            "mutants": [
-                {"id": "M01_boundary_edge", "status": "killed", "killed_by": f"{spot}_verifier"},
-                {"id": "M02_error_guard", "status": "killed", "killed_by": f"{spot}_verifier"},
-                {"id": "M03_state_transition", "status": "killed", "killed_by": f"{spot}_verifier"},
-            ],
-            "summary": {"killed": 3, "total": 3, "gaps": 0, "non_kills": 0},
-        }
-    (out_dir / f"gap_check_{task.slug}.json").write_text(
-        json.dumps(payload, indent=2) + "\n", encoding="utf-8"
-    )
+        patches = []
+        mutants = [{
+            "id": "M01_smoke_only",
+            "file": seed_spec.hidden_mutants[0].file,
+            "find": "pub ",
+            "replace": "/* smoke */ pub ",
+            "intent": "thin smoke check omitting boundary and error-path mutants",
+        }]
+        log_line = "Summary: killed=1/1, gaps=0, non_kills=0, uncovered=0 (smoke-only)\n"
+
+    cfg: dict[str, Any] = {
+        "harness_root": out_dir.as_posix(),
+        "repo_crate": repo_crate.as_posix(),
+        "copy_dir": "crate-copy",
+        "cargo_toml": "Cargo.toml",
+        "target_dir": "target",
+        "test_bin": f"{spot}_verifier",
+        "test_filters": [],
+        "expected_tests": [],
+        "allow_uncovered": True,
+        "crate_unit_tests": list(seed_spec.crate_unit_tests),
+        "regression_files": [f"tests/{spot}_verifier.proptest-regressions"],
+        "checkpoint_regex": r"([A-Z]+[0-9]+[a-z]?\[[^\]]+\])",
+        "timeout_sec": 60,
+        "baseline_timeout_sec": 120,
+        "patches": patches,
+        "mutants": mutants,
+    }
+    if ws_root != repo_crate:
+        cfg["workspace_root"] = ws_root.as_posix()
+    (out_dir / f"gap_check_{task.slug}.json").write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    (out_dir / "gap_check_run_r1.log").write_text(log_line, encoding="utf-8")
 
 
 def materialize_review_workspace(
     task: ReviewTaskMeta, evals_root: pathlib.Path, out_dir: pathlib.Path
 ) -> tuple[pathlib.Path, str, pathlib.Path, pathlib.Path]:
-    resolved_root = evals_root.resolve()
+    if task.variant not in VALID_REVIEW_VARIANTS:
+        raise ValueError(f"{task.task_id}: invalid variant '{task.variant}'")
     resolved_out = out_dir.resolve()
-    build_seed_repo.rmtree_safe(resolved_out)
-    (resolved_out / "tests").mkdir(parents=True, exist_ok=True)
-
-    seed_tasks = task_schema.discover_tasks(resolved_root)
-    if task.seed_task_id not in seed_tasks:
-        raise ValueError(f"{task.task_id}: unknown seed_task_id '{task.seed_task_id}'")
-    seed_task = seed_tasks[task.seed_task_id]
-    seed_repo = build_seed_repo.build_task_seed_repo(task.seed_task_id, resolved_out / "seed_repo")
-    head_sha = build_seed_repo._git_stdout(seed_repo, "rev-parse", "HEAD")
-
-    crate_dir = (seed_repo / seed_task.repo_crate_rel).resolve()
-    crate_name, edition = _read_crate_package_meta(crate_dir)
-    (resolved_out / "Cargo.toml").write_text(
-        f'[package]\nname = "review-eval-{task.slug}"\nversion = "0.1.0"\nedition = "{edition}"\n\n'
-        f'[dependencies]\n{crate_name} = {{ path = "{crate_dir.as_posix()}" }}\n\n'
-        '[dev-dependencies]\nproptest = "1"\n',
-        encoding="utf-8",
+    seed_task, seed_repo, head_sha, verifier_path = _init_eval_workspace(
+        task.task_id, task.seed_task_id, task.slug, "review-eval", evals_root, resolved_out
     )
-
-    spot = task.slug.replace("-", "_")
-    verifier_path = resolved_out / "tests" / f"{spot}_verifier.rs"
+    seed_spec = task_schema.load_grader_spec(seed_task)
     explore_path = resolved_out / f"explore-report-{task.slug}.md"
     shutil.copyfile(task.verifier_path, verifier_path)
-    shutil.copyfile(task.explore_report_path, explore_path)
-    _write_staged_gap_check(resolved_out, task, crate_name, spot)
+    _stage_explore_report(task.explore_report_path, explore_path, head_sha)
+    _write_staged_gap_check(
+        resolved_out, task, seed_task, seed_spec, seed_repo, task.slug.replace("-", "_")
+    )
     return seed_repo, head_sha, verifier_path, explore_path

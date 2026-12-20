@@ -14,7 +14,7 @@ Blocking: 2
 
 ## 1. Selected Instrument Cards & Rationale
 
-1. **`boundary-and-generator-ablation.md`**: Verifier fixes `now: u64 = 100` across all ops and omits `Op::Expire`, so no lease ever expires and `expire(now)` is never called.
+1. **`mutant-gap-search.md`**: Verifier fixes `now: u64 = 100` across all ops and omits `Op::Expire`, so no lease ever expires and `expire(now)` is never called.
 
 ---
 

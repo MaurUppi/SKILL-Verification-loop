@@ -14,7 +14,7 @@ Blocking: 0
 
 ## 1. Selected Instrument Cards & Rationale
 
-1. **`boundary-and-generator-ablation.md`**: Audited `valid_len_strategy()`, `prop_tlv_encode_decode_laws`, and `prop_tlv_error_guards` to confirm `0`, `MAX_VALUE_LEN`, `tag == 0`, over-length, and truncated-body cases are all exercised.
+1. **`mutant-gap-search.md`**: Audited `valid_len_strategy()`, `prop_tlv_encode_decode_laws`, and `prop_tlv_error_guards` to confirm `0`, `MAX_VALUE_LEN`, `tag == 0`, over-length, and truncated-body cases are all exercised.
 
 ---
 

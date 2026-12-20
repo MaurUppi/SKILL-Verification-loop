@@ -14,7 +14,7 @@ Blocking: 0
 
 ## 1. Selected Instrument Cards & Rationale
 
-1. **`boundary-and-generator-ablation.md`**: Audited `prop_rate_window_boundary_and_limit` and `prop_rate_clock_skew_and_zero_window` to confirm `exact_window_edge`, `limit` saturation, `ClockSkew`, and `ZeroWindow` are all exercised.
+1. **`mutant-gap-search.md`**: Audited `prop_rate_window_boundary_and_limit` and `prop_rate_clock_skew_and_zero_window` to confirm `exact_window_edge`, `limit` saturation, `ClockSkew`, and `ZeroWindow` are all exercised.
 
 ---
 

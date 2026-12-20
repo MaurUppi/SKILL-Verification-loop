@@ -64,6 +64,7 @@
 ## 6. Reproducible Artifacts & Evidence Inventory
 
 - **Reference-Model Verifier**: `tests/stale_case_b_verifier.rs`
+- **Mutation Config**: `gap_check_stale-case-b.json`
 - **Repository Cleanliness Check**: `git status --porcelain` -> empty
 
 ---
