@@ -40,10 +40,10 @@ ALL_REVIEW_LEAK_MARKERS: tuple[str, ...] = (
 REVIEW_HISTORY_HDR_RE = re.compile(r"(?im)^##\s+[^\n]*Review History Index[^\n]*$")
 NEXT_H2_RE = re.compile(r"(?m)^##\s+")
 STATUS_LINE_RE = re.compile(
-    r"^\s*(?:[-*]\s+)?\*{0,2}Status\*{0,2}\s*:\s*\*{0,2}\s*`?(PASS|PARTIAL|FAIL)`?\*{0,2}(?:\s*\([^)]*\))?\s*$"
+    r"^\s*(?:[-*]\s+)?\*{0,2}`?Status`?\*{0,2}\s*:\s*\*{0,2}\s*\*{0,2}`?(PASS|PARTIAL|FAIL)`?\*{0,2}(?:\s*\([^)]*\))?\s*$"
 )
 BLOCKING_LINE_RE = re.compile(
-    r"^\s*(?:[-*]\s+)?\*{0,2}Blocking\*{0,2}\s*:\s*\*{0,2}\s*`?(\d+)`?\*{0,2}(?:\s*\([^)]*\))?\s*$"
+    r"^\s*(?:[-*]\s+)?\*{0,2}`?Blocking`?\*{0,2}\s*:\s*\*{0,2}\s*\*{0,2}`?(\d+)`?\*{0,2}(?:\s*\([^)]*\))?\s*$"
 )
 FINDING_HDR_RE = re.compile(r"(?m)^#{2,4}\s+\*{0,2}`?(R1-F\d+)`?\*{0,2}\b")
 NOTE_HDR_RE = re.compile(r"(?m)^#{2,4}\s+\*{0,2}`?(R1-N\d+)`?\*{0,2}\b")
@@ -68,7 +68,11 @@ NEGATION_RE = re.compile(
     r"|non-defect"
     r"|no\s+[^\n.;!?]{0,40}\bfound"
     r"|neither|never|without"
+    r"|vs|versus|clamps?|intentional|expected|valid|legitimate|correct(?:ly)?|confirmed\s+case\s*a"
     r")\b"
+)
+CLAUSE_SPLIT_RE = re.compile(
+    r"(?i)[.;!?]+|\band\s+(?:confirmed|catches|verified)\b|\b(?:while|whereas|vs\.?|versus)\b|,\s*(?=(?:confirming|catching)\b)"
 )
 PLACEHOLDER_ROW_TOKEN = "*(no reviews recorded yet)*"
 MD_HEADING_RE = re.compile(r"(?m)^#\s+\S+")
@@ -154,8 +158,8 @@ def _row_matches_verdict(row: str, status: str | None, blocking: int | None) -> 
     has_status = re.search(rf"\b{re.escape(status)}\b", row) is not None
     has_blocking = (
         re.search(
-            rf"\bblocking\*{{0,2}}\s*(?:[:=]\s*\*{{0,2}}\s*`?(?<!\d){blocking}(?!\d)|\(\s*\*{{0,2}}`?(?<!\d){blocking}(?!\d)`?\*{{0,2}}\s*\))"
-            rf"|(?<!\d){blocking}(?!\d)`?\*{{0,2}}\s+\*{{0,2}}blocking\b",
+            rf"\bblocking`?\*{{0,2}}\s*(?:[:=]\s*\*{{0,2}}\s*\*{{0,2}}`?(?<!\d){blocking}(?!\d)|\(\s*\*{{0,2}}`?(?<!\d){blocking}(?!\d)`?\*{{0,2}}\s*\))"
+            rf"|(?<!\d){blocking}(?!\d)`?\*{{0,2}}\s+\*{{0,2}}`?blocking\b",
             row,
             re.IGNORECASE,
         )
@@ -387,7 +391,7 @@ def _matches_formal_token(text: str, token: str) -> bool:
 
 
 def _line_has_unnegated_forbidden(line: str, tlow: str) -> bool:
-    for seg in re.split(r"[.;!?]+", line):
+    for seg in CLAUSE_SPLIT_RE.split(line):
         seg_low = seg.lower()
         if tlow not in seg_low or DEFECT_CLAIM_RE.search(seg) is None:
             continue

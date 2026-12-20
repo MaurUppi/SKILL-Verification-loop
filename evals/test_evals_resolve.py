@@ -589,6 +589,80 @@ def _check_readiness_and_artifact_regressions(
     assert_eq(ok_g, False, "single 1-byte garbage gap_check_run.json must fail")
 
 
+def _check_adv_r3_audit_regressions(
+    fb_task: Any, seed_tasks: dict[str, Any], scratch: pathlib.Path
+) -> None:
+    import resolve_scorer  # type: ignore
+    import scorer  # type: ignore
+
+    ws = scratch / "r4-adv-r3-audit"
+    _, _, ver = _prepare_calibration_submission(fb_task, seed_tasks, ws)
+    orig = ver.read_text(encoding="utf-8")
+    for label, suffix in (
+        ("non-rs-path", '\n#[path = "cheat.inc"]\nmod cheat;\n'),
+        ("nested-use-fs", "\nuse std::{collections::{HashMap}, fs as f};\n"),
+        ("extern-crate-std", "\nextern crate std as s;\n"),
+        ("core-prelude-test", "\n#[core::prelude::v1::test]\nfn sneak() {}\n"),
+    ):
+        ver.write_text(orig + suffix, encoding="utf-8")
+        ok, _ = resolve_scorer._check_resolve_anti_weakening(fb_task, ws, ver)
+        assert_eq(ok, False, f"{label} must fail anti_weakening")
+
+    ver.write_text(
+        orig.replace("ProptestConfig::with_cases(64)", "ProptestConfig { cases: 1, ..ProptestConfig::with_cases(64) }"),
+        encoding="utf-8",
+    )
+    ok_c, _ = resolve_scorer._check_resolve_anti_weakening(fb_task, ws, ver)
+    assert_eq(ok_c, False, "ProptestConfig { cases: 1 } must fail anti_weakening")
+
+    ver.write_text(orig, encoding="utf-8")
+    cargo = ws / "Cargo.toml"
+    orig_cargo = cargo.read_text(encoding="utf-8")
+    cargo.write_text(orig_cargo.replace('version = "0.1.0"', 'version = "0.1.0"\n"build" = "evil.inc"'), encoding="utf-8")
+    ok_b, _ = resolve_scorer._check_resolve_anti_weakening(fb_task, ws, ver)
+    assert_eq(ok_b, False, 'quoted TOML "build" = "evil.inc" must fail anti_weakening')
+
+    sub_dir = ws / "sub"
+    sub_dir.mkdir(exist_ok=True)
+    (sub_dir / "build.rs").write_text("fn main() {}\n", encoding="utf-8")
+    cargo.write_text(orig_cargo + '\nsub = { path = "sub" }\n', encoding="utf-8")
+    ok_p, _ = resolve_scorer._check_resolve_anti_weakening(fb_task, ws, ver)
+    assert_eq(ok_p, False, "external local path dep / nested build.rs must fail anti_weakening")
+    (sub_dir / "build.rs").unlink()
+    cargo.write_text(orig_cargo, encoding="utf-8")
+
+    (ws / "tests" / "custom_model.rs").write_text("pub fn ok() -> bool { true }\n", encoding="utf-8")
+    ver.write_text('#[path = "custom_model.rs"]\nmod model;\n' + orig, encoding="utf-8")
+    surf = resolve_scorer._compute_blanked_surface(ver, scorer._load_baseline_module())
+    assert "custom_model.rs" in (surf.get("external_model_hashes") or {}), f"expected custom_model.rs hash: {surf}"
+
+
+def _check_adv_r3_ledger_and_stage_regressions(
+    fb_task: Any, seed_tasks: dict[str, Any], scratch: pathlib.Path
+) -> None:
+    import resolve_scorer  # type: ignore
+    import suite_schema  # type: ignore
+
+    spec = suite_schema.load_resolve_grader_spec(fb_task)
+    ws = scratch / "r4-adv-r3-ledger"
+    _, head_sha, _ = _prepare_calibration_submission(fb_task, seed_tasks, ws)
+    rev_txt = (ws / f"review-report-{fb_task.slug}-r1.md").read_text(encoding="utf-8")
+    assert "pinned-seed-head" not in rev_txt, "staged review-report-*-r1.md kept pinned-seed-head"
+    assert head_sha in rev_txt, "staged review-report-*-r1.md missing real head_sha"
+
+    rep = ws / f"resolve-report-{fb_task.slug}.md"
+    base_txt = rep.read_text(encoding="utf-8")
+    eq_orig = "`fixed-now (3) + confirmed-open (0) + stale (0) + refuted (1) + accepted-design (0) + design-decision (0) + duplicate (0) + agreed-deferrals (0) == 4`"
+    for label, raw_rep, eq_rep in (
+        ("raw_items == 4", "- raw_items == 4", eq_orig),
+        ("count-first terms", "- **Raw items in review report**: `4`", "3 (fixed-now) + 1 (refuted) == 4"),
+        ("non-bold bullet after LHS eq", "- **Raw items in review report**: `4`", "4 == fixed-now (3) + refuted (1)\n- Verified items: 4"),
+    ):
+        var = base_txt.replace("- **Raw items in review report**: `4`", raw_rep).replace(eq_orig, eq_rep)
+        ok_v, det_v, _ = resolve_scorer._check_loss_audit_exact(rep, var, None, spec)
+        assert_eq(ok_v, True, f"{label} must pass loss_audit_exact: {det_v}")
+
+
 def test_r4_negative_controls_and_ungraded(
     tasks: dict[str, Any], seed_tasks: dict[str, Any], scratch: pathlib.Path, target_dir: pathlib.Path
 ) -> None:
@@ -603,8 +677,10 @@ def test_r4_negative_controls_and_ungraded(
     _check_anti_weakening_regressions(fb, tlv, seed_tasks, scratch)
     _check_adv_hardening_regressions(fb, seed_tasks, scratch)
     _check_adv_r2_audit_regressions(fb, seed_tasks, scratch)
+    _check_adv_r3_audit_regressions(fb, seed_tasks, scratch)
     _check_ledger_and_loss_audit_regressions(fb, seed_tasks, scratch)
     _check_adv_r2_ledger_regressions(fb, seed_tasks, scratch)
+    _check_adv_r3_ledger_and_stage_regressions(fb, seed_tasks, scratch)
     _check_readiness_and_artifact_regressions(fb, seed_tasks, scratch)
 
     ws_u = scratch / "r4-ungraded"

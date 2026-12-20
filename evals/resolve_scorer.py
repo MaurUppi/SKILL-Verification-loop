@@ -47,11 +47,13 @@ LOSS_AUDIT_HDR_RE = re.compile(r"(?im)^(#{1,4})\s+[^\n]*loss\s+audit[^\n]*$")
 READINESS_HDR_RE = re.compile(r"(?im)^(#{1,4})\s+[^\n]*readiness[^\n]*$")
 VERDICT_LINE_RE = re.compile(r"(?im)^[\s*-]*\*{0,2}(?:readiness(?:\s+verdict)?|verdict)\*{0,2}\s*:\s*(.+)$")
 RAW_ITEMS_RE = re.compile(
-    r"(?im)(?:raw\s+items|raw_items|total\s+raw\s+items)[^:=\n]*[:=]\s*\*{0,2}\s*`?(\d+)`?\s*\*{0,2}"
+    r"(?im)(?:raw\s+items|raw_items|total\s+raw\s+items)[^:=\n]*[:=]+\s*\*{0,2}\s*`?(\d+)`?\s*\*{0,2}"
 )
 EQ_TERM_RE = re.compile(
     r"[`*]*([a-z][a-z0-9-]*)[`*]*\s*(?:\(\s*[`*]*(\d+)[`*]*\s*\)|[:=]\s*[`*]*(\d+)[`*]*)"
+    r"|[`*]*(\d+)[`*]*\s*\(\s*[`*]*([a-z][a-z0-9-]*)[`*]*\s*\)"
 )
+STRUCT_CASES_RE = re.compile(r"(?:\bcases\s*:|\.\s*cases\s*=)\s*([0-9][0-9_]*)")
 EQ_TOTAL_ONLY_RE = re.compile(r"^\s*[`*]*(\d+)[`*]*\.?\s*$")
 EQ_LEAD_TOTAL_RE = re.compile(r"^\s*[`*]*(\d+)[`*]*\b")
 EQ_TRAIL_TOTAL_RE = re.compile(r"\b[`*]*(\d+)[`*]*\s*$")
@@ -100,13 +102,18 @@ def _filter_model_reasons(
 
 def _compute_blanked_surface(path: pathlib.Path, vb: Any) -> dict[str, Any]:
     raw_src = path.read_text(encoding="utf-8")
-    _, blanked = rust_audit.lex_rust_views(raw_src)
+    no_comments, blanked = rust_audit.lex_rust_views(raw_src)
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = pathlib.Path(tmp) / path.name
         tmp_path.write_text(blanked, encoding="utf-8")
         surf = vb.compute_surface(tmp_path)
+    extra_cases = [int(v.replace("_", "")) for v in STRUCT_CASES_RE.findall(blanked)]
+    if extra_cases:
+        all_cases = sorted(list(surf.get("cases_budgets") or []) + extra_cases)
+        surf["cases_budgets"] = all_cases
+        surf["min_cases"] = all_cases[0]
     surf["adopted_laws"] = vb.extract_adopted_laws(raw_src)
-    surf["external_model_hashes"] = vb.extract_external_model_hashes(path, blanked)
+    surf["external_model_hashes"] = vb.extract_external_model_hashes(path, no_comments)
     return surf
 
 
@@ -350,14 +357,21 @@ def _parse_disposition_equation(eq_blob: str) -> tuple[int | None, dict[str, int
         return None, {}
     stated: dict[str, int] = {}
     for term_m in EQ_TERM_RE.finditer(terms_src.lower()):
-        name = term_m.group(1)
-        cnt = int(term_m.group(2) or term_m.group(3))
+        if term_m.group(1) is not None:
+            name = term_m.group(1)
+            cnt = int(term_m.group(2) or term_m.group(3))
+        else:
+            name = term_m.group(5)
+            cnt = int(term_m.group(4))
         stated[name] = stated.get(name, 0) + cnt
     return total, stated
 
 
 def _find_disposition_equation(sec: str) -> tuple[int | None, dict[str, int]]:
-    eq_m = re.search(r"(?is)disposition\s+equation\s*:?(.*?)(?:\n\s*-\s*\*\*|\n#{1,4}\s|\Z)", sec)
+    eq_m = re.search(
+        r"(?is)disposition\s+equation\s*:?(.*?)(?:\n\s*[-*]\s+|\n\s*\n|\n#{1,4}\s|\Z)",
+        sec,
+    )
     if eq_m:
         eq_total, stated = _parse_disposition_equation(eq_m.group(1))
         if eq_total is not None and stated:

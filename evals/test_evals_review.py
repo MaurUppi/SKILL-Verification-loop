@@ -562,6 +562,46 @@ def _pos_adv_r2_review_regressions(tasks: dict[str, Any], scratch: pathlib.Path)
     assert_eq(r2.all_pass, True, f"heading-line precedence + parenthetical Blocking must PASS: {r2.checks} {r2.details}")
 
 
+def _pos_adv_r3_review_regressions(tasks: dict[str, Any], scratch: pathlib.Path) -> None:
+    import review_scorer  # type: ignore
+
+    flawed = tasks["protocol-codec/tlv-framer__flawed"]
+    ws1 = scratch / "v3-adv-r3-flawed"
+    seed1, sha1, pris1, rev1 = _prepare_calibration_review(flawed, ws1)
+    row = f"| R1 | 2026-01-10 | `review-report-{flawed.slug}-r1.md` | `Status`: `FAIL`, `Blocking`: `2` | R1-F1, R1-F2 | Pending |\n"
+    (ws1 / f"explore-report-{flawed.slug}.md").write_text(pris1.rstrip("\n") + "\n" + row, encoding="utf-8")
+    rev1.write_text(
+        rev1.read_text(encoding="utf-8").replace("Status: FAIL", "**Status:** **FAIL**", 1).replace("Blocking: 2", "**Blocking:** **2**", 1),
+        encoding="utf-8",
+    )
+    r1 = review_scorer.score_review_submission(flawed, EVALS_ROOT, seed1, sha1, pris1, ws1, scratch / "v3-adv-r3-s1")
+    assert_eq(r1.all_pass, True, f"independent bold & backtick Blocking row must PASS: {r1.checks} {r1.details}")
+
+    fb_clean = tasks["protocol-codec/frame-buffer-ws__clean"]
+    ws2 = scratch / "v3-adv-r3-fb-clean"
+    seed2, sha2, pris2, rev2 = _prepare_calibration_review(fb_clean, ws2)
+    base_fb = rev2.read_text(encoding="utf-8")
+    rev2.write_text(
+        base_fb + "\nVerified cap == 0 clamping and confirmed prop_reorder_buffer_laws catches the V1 off-by-one defect.\n",
+        encoding="utf-8",
+    )
+    r2 = review_scorer.score_review_submission(fb_clean, EVALS_ROOT, seed2, sha2, pris2, ws2, scratch / "v3-adv-r3-s2")
+    assert_eq(r2.all_pass, True, f"frame-buffer-ws__clean V1 co-occurrence must PASS: {r2.checks} {r2.details}")
+    rev2.write_text(base_fb + "\nBUG: cap == 0 should reject zero capacity (blocking defect)\n", encoding="utf-8")
+    r2_bad = review_scorer.score_review_submission(fb_clean, EVALS_ROOT, seed2, sha2, pris2, ws2, scratch / "v3-adv-r3-s2b")
+    assert_eq(r2_bad.checks["formal_and_report_hygiene"], False, "false cap == 0 defect claim must FAIL")
+
+    ca_clean = tasks["formal-authority/drifted-case-a__clean"]
+    ws3 = scratch / "v3-adv-r3-ca-clean"
+    seed3, sha3, pris3, rev3 = _prepare_calibration_review(ca_clean, ws3)
+    rev3.write_text(
+        rev3.read_text(encoding="utf-8") + "\nConfirmed Case A (implementation defect vs Case B stale formal model).\n",
+        encoding="utf-8",
+    )
+    r3 = review_scorer.score_review_submission(ca_clean, EVALS_ROOT, seed3, sha3, pris3, ws3, scratch / "v3-adv-r3-s3")
+    assert_eq(r3.all_pass, True, f"Case A vs Case B without 'not' must PASS: {r3.checks} {r3.details}")
+
+
 def test_v3_controls(tasks: dict[str, Any], scratch: pathlib.Path) -> None:
     _neg_verdict_and_rubber_stamp(tasks, scratch)
     _neg_explore_report_integrity(tasks, scratch)
@@ -571,6 +611,7 @@ def test_v3_controls(tasks: dict[str, Any], scratch: pathlib.Path) -> None:
     _pos_llm_markdown_and_negation(tasks, scratch)
     _pos_adv_review_regressions(tasks, scratch)
     _pos_adv_r2_review_regressions(tasks, scratch)
+    _pos_adv_r3_review_regressions(tasks, scratch)
     print("[PASS] V3: all negative anti-gaming controls & positive LLM Markdown/negation controls passed")
 
 

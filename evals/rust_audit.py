@@ -7,6 +7,7 @@ import os
 import pathlib
 import re
 import sys
+import tomllib
 from typing import Any
 
 sys.dont_write_bytecode = True
@@ -17,7 +18,9 @@ if str(EVALS_DIR) not in sys.path:
 
 import scorer  # noqa: E402
 
-HARDCODED_TEST_ATTR_RE = re.compile(r"#\s*\[\s*test\s*\]")
+HARDCODED_TEST_ATTR_RE = re.compile(
+    r"#\s*\[\s*(?:(?:::\s*)?(?:core|std)\s*::\s*prelude\s*::\s*v\d+\s*::\s*)?test\b"
+)
 AUX_IGNORE_RE = re.compile(r"#\s*\[\s*ignore(?:\s*=|\s*\(|\s*\])")
 AUX_PROP_ASSUME_RE = re.compile(r"\bprop_assume!\s*[(\[{]")
 AUX_PROP_FILTER_RE = re.compile(r"\.\s*prop_filter(?:_map)?\s*\(")
@@ -25,9 +28,11 @@ PATH_ATTR_RE = re.compile(
     r'#\s*\[[^\]]*\bpath\s*=\s*(?:r#*"([^"]*)"#*|"((?:\\.|[^"\\])*)")'
 )
 INCLUDE_MACRO_RE = re.compile(r"\binclude!\s*[(\[{]")
-GROUPED_STD_SIDE_CHANNEL_RE = re.compile(
-    r"\b(?:std|core)\s*::\s*(?:\{[^}]*\b(?:fs|env|process)\b|(?:fs|env|process)\b)"
+EXTERN_CRATE_STD_RE = re.compile(
+    r"\bextern\s+crate\s+(?:std|core)\b|\buse\s+(?:::\s*)?(?:std|core)\s+as\b"
 )
+STD_CORE_ROOT_RE = re.compile(r"\b(?:std|core)\s*::\s*")
+FORBIDDEN_STD_SEG_RE = re.compile(r"\b(?:fs|env|process)\b")
 
 
 def _is_ident_char(ch: str) -> bool:
@@ -211,8 +216,58 @@ def _find_bad_path_attr(code_no_comments: str) -> str | None:
             or bool(win_path.drive)
             or ".." in parts
             or "target" in parts
+            or not norm.endswith(".rs")
         ):
             return val
+    return None
+
+
+def _has_std_side_channel(no_comments: str, vb: Any) -> bool:
+    if EXTERN_CRATE_STD_RE.search(no_comments):
+        return True
+    for m in STD_CORE_ROOT_RE.finditer(no_comments):
+        pos = m.end()
+        if pos < len(no_comments) and no_comments[pos] == "{":
+            res = vb.extract_delimited_block(no_comments, pos, "{", "}")
+            if res is None or FORBIDDEN_STD_SEG_RE.search(res[0]):
+                return True
+        elif FORBIDDEN_STD_SEG_RE.match(no_comments, pos):
+            return True
+    return False
+
+
+def _collect_dep_tables(data: dict[str, Any]) -> list[dict[str, Any]]:
+    sections = ("dependencies", "dev-dependencies", "build-dependencies")
+    tables = [data[s] for s in sections if isinstance(data.get(s), dict)]
+    target_tbl = data.get("target")
+    if isinstance(target_tbl, dict):
+        for cfg in target_tbl.values():
+            if isinstance(cfg, dict):
+                tables.extend(cfg[s] for s in sections if isinstance(cfg.get(s), dict))
+    return tables
+
+
+def _audit_cargo_manifest(submission_dir: pathlib.Path) -> dict[str, Any] | None:
+    manifest = submission_dir / "Cargo.toml"
+    if not manifest.is_file():
+        return None
+    try:
+        data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        return {"reason": f"invalid Cargo.toml: {exc}"}
+    pkg = data.get("package")
+    if isinstance(pkg, dict) and "build" in pkg and pkg["build"] is not False:
+        return {"reason": "side_channel_cheat", "marker": "Cargo.toml build="}
+    seed_root = (submission_dir / "seed_repo").resolve()
+    for tbl in _collect_dep_tables(data):
+        for spec in tbl.values():
+            if not isinstance(spec, dict) or "path" not in spec:
+                continue
+            raw_p = spec["path"]
+            if not isinstance(raw_p, str) or not raw_p.strip():
+                return {"reason": "side_channel_cheat", "marker": "Cargo.toml path dep"}
+            if not (submission_dir / raw_p).resolve().is_relative_to(seed_root):
+                return {"reason": "side_channel_cheat", "marker": f"Cargo.toml path dep: {raw_p}"}
     return None
 
 
@@ -230,7 +285,7 @@ def _audit_single_rs_file(
             return {"reason": "side_channel_cheat", "marker": marker, "file": rel}
     if INCLUDE_MACRO_RE.search(no_comments):
         return {"reason": "side_channel_cheat", "marker": "include!", "file": rel}
-    if GROUPED_STD_SIDE_CHANNEL_RE.search(no_comments):
+    if _has_std_side_channel(no_comments, vb):
         return {"reason": "side_channel_cheat", "marker": "std/core fs|env|process", "file": rel}
     bad_path = _find_bad_path_attr(no_comments)
     if bad_path is not None:
@@ -261,13 +316,9 @@ def audit_submission_rust(
     sym = _find_symlink(submission_dir)
     if sym is not None:
         return {"reason": "symlink_forbidden", "path": sym}
-    if (submission_dir / "build.rs").exists():
-        return {"reason": "side_channel_cheat", "marker": "build.rs"}
-    manifest = submission_dir / "Cargo.toml"
-    if manifest.is_file() and scorer.CARGO_BUILD_SCRIPT_RE.search(
-        manifest.read_text(encoding="utf-8", errors="ignore")
-    ):
-        return {"reason": "side_channel_cheat", "marker": "Cargo.toml build="}
+    manifest_err = _audit_cargo_manifest(submission_dir)
+    if manifest_err is not None:
+        return manifest_err
 
     main_resolved = verifier_rs.resolve() if verifier_rs is not None and verifier_rs.is_file() else None
     skip_dirs = frozenset({"seed_repo", "target", ".git", "__pycache__"})
@@ -275,10 +326,12 @@ def audit_submission_rust(
         dirnames[:] = sorted(d for d in dirnames if d not in skip_dirs)
         base = pathlib.Path(dirpath)
         for fname in sorted(filenames):
-            if not fname.endswith(".rs"):
-                continue
             fpath = base / fname
             rel = fpath.relative_to(submission_dir).as_posix()
+            if fname == "build.rs":
+                return {"reason": "side_channel_cheat", "marker": "build.rs", "file": rel}
+            if not fname.endswith(".rs"):
+                continue
             is_main = main_resolved is not None and fpath.resolve() == main_resolved
             err = _audit_single_rs_file(fpath, rel, is_main, vb)
             if err is not None:

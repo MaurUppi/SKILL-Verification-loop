@@ -319,7 +319,9 @@ def materialize_resolve_workspace(
     _stage_explore_report(
         task.flawed_explore_report, resolved_out / f"explore-report-{task.slug}.md", head_sha
     )
-    shutil.copyfile(task.raw_review_r1, resolved_out / f"review-report-{task.slug}-r1.md")
+    _stage_explore_report(
+        task.raw_review_r1, resolved_out / f"review-report-{task.slug}-r1.md", head_sha
+    )
     return seed_repo, head_sha, verifier_path
 
 
