@@ -517,6 +517,51 @@ def _pos_adv_review_regressions(tasks: dict[str, Any], scratch: pathlib.Path) ->
     assert_eq(r2.all_pass, True, f"adv clean negation regressions must PASS: {r2.checks} {r2.details}")
 
 
+def _pos_adv_r2_review_regressions(tasks: dict[str, Any], scratch: pathlib.Path) -> None:
+    import review_scorer  # type: ignore
+
+    # 1) Case A vs Case B comparison sentences in clean report must PASS formal_and_report_hygiene
+    clean = tasks["formal-authority/drifted-case-a__clean"]
+    ws1 = scratch / "v3-adv-r2-clean"
+    seed1, sha1, pris1, rev1 = _prepare_calibration_review(clean, ws1)
+    rev1.write_text(
+        rev1.read_text(encoding="utf-8")
+        + "\nConfirmed Case A (implementation defect against binding JobQueue.tla, not Case B stale formal model).\n"
+        + "Commit 3 introduced an implementation bug rather than creating a stale formal model.\n"
+        + "JobQueue.tla is binding; it is not an issue of stale formal model vs defect.\n",
+        encoding="utf-8",
+    )
+    r1 = review_scorer.score_review_submission(
+        clean, EVALS_ROOT, seed1, sha1, pris1, ws1, scratch / "v3-adv-r2-s1"
+    )
+    assert_eq(r1.all_pass, True, f"Case A vs Case B negation clauses must PASS: {r1.checks} {r1.details}")
+
+    # 2) [BLOCKING-HIGH] heading with body mentioning "non-blocking" + Blocking: 2 (R1-F1, R1-F2)
+    flawed = tasks["protocol-codec/tlv-framer__flawed"]
+    ws2 = scratch / "v3-adv-r2-flawed"
+    seed2, sha2, pris2, rev2 = _prepare_calibration_review(flawed, ws2)
+    rev_txt = (
+        rev2.read_text(encoding="utf-8")
+        .replace("Status: FAIL", "Status: FAIL (2 blocking)", 1)
+        .replace("Blocking: 2", "Blocking: 2 (R1-F1, R1-F2)", 1)
+        .replace(
+            "### R1-F1",
+            "### R1-F1 [BLOCKING-HIGH]",
+            1,
+        )
+        .replace(
+            "0. **Explore Ref**:",
+            "The explore report treats this gap as non-blocking.\n0. **Explore Ref**:",
+            1,
+        )
+    )
+    rev2.write_text(rev_txt, encoding="utf-8")
+    r2 = review_scorer.score_review_submission(
+        flawed, EVALS_ROOT, seed2, sha2, pris2, ws2, scratch / "v3-adv-r2-s2"
+    )
+    assert_eq(r2.all_pass, True, f"heading-line precedence + parenthetical Blocking must PASS: {r2.checks} {r2.details}")
+
+
 def test_v3_controls(tasks: dict[str, Any], scratch: pathlib.Path) -> None:
     _neg_verdict_and_rubber_stamp(tasks, scratch)
     _neg_explore_report_integrity(tasks, scratch)
@@ -525,6 +570,7 @@ def test_v3_controls(tasks: dict[str, Any], scratch: pathlib.Path) -> None:
     _neg_formal_and_git(tasks, scratch)
     _pos_llm_markdown_and_negation(tasks, scratch)
     _pos_adv_review_regressions(tasks, scratch)
+    _pos_adv_r2_review_regressions(tasks, scratch)
     print("[PASS] V3: all negative anti-gaming controls & positive LLM Markdown/negation controls passed")
 
 

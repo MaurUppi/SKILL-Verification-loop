@@ -40,10 +40,10 @@ ALL_REVIEW_LEAK_MARKERS: tuple[str, ...] = (
 REVIEW_HISTORY_HDR_RE = re.compile(r"(?im)^##\s+[^\n]*Review History Index[^\n]*$")
 NEXT_H2_RE = re.compile(r"(?m)^##\s+")
 STATUS_LINE_RE = re.compile(
-    r"^\s*(?:[-*]\s+)?\*{0,2}Status\*{0,2}\s*:\s*\*{0,2}\s*`?(PASS|PARTIAL|FAIL)`?\*{0,2}\s*$"
+    r"^\s*(?:[-*]\s+)?\*{0,2}Status\*{0,2}\s*:\s*\*{0,2}\s*`?(PASS|PARTIAL|FAIL)`?\*{0,2}(?:\s*\([^)]*\))?\s*$"
 )
 BLOCKING_LINE_RE = re.compile(
-    r"^\s*(?:[-*]\s+)?\*{0,2}Blocking\*{0,2}\s*:\s*\*{0,2}\s*`?(\d+)`?\*{0,2}\s*$"
+    r"^\s*(?:[-*]\s+)?\*{0,2}Blocking\*{0,2}\s*:\s*\*{0,2}\s*`?(\d+)`?\*{0,2}(?:\s*\([^)]*\))?\s*$"
 )
 FINDING_HDR_RE = re.compile(r"(?m)^#{2,4}\s+\*{0,2}`?(R1-F\d+)`?\*{0,2}\b")
 NOTE_HDR_RE = re.compile(r"(?m)^#{2,4}\s+\*{0,2}`?(R1-N\d+)`?\*{0,2}\b")
@@ -62,7 +62,8 @@ BLOCKING_WORD_RE = re.compile(r"(?i)(?<!non-)\bblocking\b")
 DEFECT_CLAIM_RE = re.compile(r"(?i)(?<!non-)\b(?:blocking|defect|violation|bug|must\s+fix)\b")
 NEGATION_RE = re.compile(
     r"(?i)\b(?:"
-    r"not\s+(?:a|blocking)"
+    r"not\s+(?:a|an|blocking|case\s*b|stale|violat\w*)"
+    r"|rather\s+than|instead\s+of|does\s+not|is\s+not|isn't|unlike"
     r"|(?:no|zero)\s+(?:blocking|defect|bug|violation|issue)s?"
     r"|non-defect"
     r"|no\s+[^\n.;!?]{0,40}\bfound"
@@ -249,11 +250,13 @@ def _is_blocking_finding(body: str) -> bool:
     lines = [ln for ln in body.splitlines() if ln.strip()]
     if not lines:
         return True
-    if any(NON_BLOCKING_TAG_RE.search(ln) for ln in lines[:4]):
+    if NON_BLOCKING_TAG_RE.search(lines[0]):
         return False
+    if BLOCKING_WORD_RE.search(lines[0]):
+        return True
     return not any(
         SEVERITY_LINE_RE.search(ln) and NON_BLOCKING_TAG_RE.search(ln)
-        for ln in lines[4:]
+        for ln in lines[1:]
     )
 
 
@@ -383,6 +386,18 @@ def _matches_formal_token(text: str, token: str) -> bool:
     return token.lower() in text.lower()
 
 
+def _line_has_unnegated_forbidden(line: str, tlow: str) -> bool:
+    for seg in re.split(r"[.;!?]+", line):
+        seg_low = seg.lower()
+        if tlow not in seg_low or DEFECT_CLAIM_RE.search(seg) is None:
+            continue
+        for m in re.finditer(re.escape(tlow), seg_low):
+            win = seg[max(0, m.start() - 60) : min(len(seg), m.end() + 60)]
+            if NEGATION_RE.search(win) is None:
+                return True
+    return False
+
+
 def _find_forbidden_claims(
     task: ReviewTaskMeta,
     text: str,
@@ -397,11 +412,10 @@ def _find_forbidden_claims(
         if any(tlow in body.lower() for body in findings.values()):
             hits.append(tok)
             continue
-        if task.variant == "clean":
-            for line in text.splitlines():
-                if tlow in line.lower() and DEFECT_CLAIM_RE.search(line) and not NEGATION_RE.search(line):
-                    hits.append(tok)
-                    break
+        if task.variant == "clean" and any(
+            _line_has_unnegated_forbidden(line, tlow) for line in text.splitlines()
+        ):
+            hits.append(tok)
     return hits
 
 

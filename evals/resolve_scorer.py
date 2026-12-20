@@ -10,6 +10,7 @@ import pathlib
 import re
 import secrets
 import sys
+import tempfile
 from typing import Any
 
 sys.dont_write_bytecode = True
@@ -54,8 +55,26 @@ EQ_TERM_RE = re.compile(
 EQ_TOTAL_ONLY_RE = re.compile(r"^\s*[`*]*(\d+)[`*]*\.?\s*$")
 EQ_LEAD_TOTAL_RE = re.compile(r"^\s*[`*]*(\d+)[`*]*\b")
 EQ_TRAIL_TOTAL_RE = re.compile(r"\b[`*]*(\d+)[`*]*\s*$")
+EQ_RAW_LEAD_RE = re.compile(
+    r"(?i)^\s*[`*]*(?:(?:total\s+)?raw[\s_]+items[`*]*\s*\(\s*[`*]*(\d+)[`*]*\s*\)"
+    r"|(\d+)[`*]*\s*\(\s*[`*]*(?:total\s+)?raw[\s_]+items[`*]*\s*\))[`*]*\.?\s*$"
+)
+EQ_RAW_TRAIL_RE = re.compile(
+    r"(?i)(?:(?:total\s+)?raw[\s_]+items[`*]*\s*\(\s*[`*]*(\d+)[`*]*\s*\)"
+    r"|(\d+)[`*]*\s*\(\s*[`*]*(?:total\s+)?raw[\s_]+items[`*]*\s*\))[`*]*\.?\s*$"
+)
 READINESS_TOKENS = ("readiness unproven", "not assessed", "not ready", "ready")
-SKIP_TOKEN_RE = re.compile(r"\bskip\b", re.IGNORECASE)
+_DISP_ALTS = "|".join(
+    re.escape(d) for d in sorted(suite_schema.VALID_DISPOSITIONS, key=len, reverse=True)
+)
+LEAD_DISP_RE = re.compile(
+    rf"^\s*[-*`]*\s*({_DISP_ALTS})\s*[*`]*(?=$|[\s(\[:,;.)—–/])",
+    re.IGNORECASE,
+)
+SKIP_TOKEN_RE = re.compile(
+    r"^\s*[-*`]*\s*skip(?:ped)?\s*[*`]*(?=$|[\s(\[:,;.)—–/])",
+    re.IGNORECASE,
+)
 LOG_KILL_RE = re.compile(r'(?i)(?:summary:|killed\s*=|"killed")')
 
 
@@ -79,6 +98,18 @@ def _filter_model_reasons(
     return blocking, allowed_model_notes
 
 
+def _compute_blanked_surface(path: pathlib.Path, vb: Any) -> dict[str, Any]:
+    raw_src = path.read_text(encoding="utf-8")
+    _, blanked = rust_audit.lex_rust_views(raw_src)
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = pathlib.Path(tmp) / path.name
+        tmp_path.write_text(blanked, encoding="utf-8")
+        surf = vb.compute_surface(tmp_path)
+    surf["adopted_laws"] = vb.extract_adopted_laws(raw_src)
+    surf["external_model_hashes"] = vb.extract_external_model_hashes(path, blanked)
+    return surf
+
+
 def _check_resolve_anti_weakening(
     task: ResolveTaskMeta,
     submission_dir: pathlib.Path,
@@ -91,8 +122,8 @@ def _check_resolve_anti_weakening(
     if verifier_rs is None or not verifier_rs.is_file():
         return False, {"reason": "verifier missing"}
     try:
-        old_surf = vb.compute_surface(task.flawed_verifier)
-        new_surf = vb.compute_surface(verifier_rs)
+        old_surf = _compute_blanked_surface(task.flawed_verifier, vb)
+        new_surf = _compute_blanked_surface(verifier_rs, vb)
     except (OSError, UnicodeDecodeError) as exc:
         return False, {"reason": f"unreadable verifier: {exc}"}
 
@@ -269,12 +300,8 @@ def _parse_heading_ledger(text: str) -> tuple[dict[str, dict[str, str]], list[st
 
 
 def _extract_dispositions_in_text(text: str) -> set[str]:
-    low = text.lower()
-    return {
-        disp
-        for disp in suite_schema.VALID_DISPOSITIONS
-        if re.search(rf"(?<![a-z0-9-]){re.escape(disp)}(?![a-z0-9-])", low)
-    }
+    m = LEAD_DISP_RE.match(text)
+    return {m.group(1).lower()} if m else set()
 
 
 def _split_equation_sides(eq_blob: str) -> tuple[str, str] | None:
@@ -290,19 +317,29 @@ def _split_equation_sides(eq_blob: str) -> tuple[str, str] | None:
     return None
 
 
+def _extract_side_total(side: str, *, allow_prefix: bool) -> int | None:
+    m_only = EQ_TOTAL_ONLY_RE.match(side)
+    if m_only:
+        return int(m_only.group(1))
+    m_raw = EQ_RAW_TRAIL_RE.search(side) if allow_prefix else EQ_RAW_LEAD_RE.match(side)
+    if m_raw:
+        return int(m_raw.group(1) or m_raw.group(2))
+    return None
+
+
 def _parse_disposition_equation(eq_blob: str) -> tuple[int | None, dict[str, int]]:
     sides = _split_equation_sides(eq_blob)
     if sides is None:
         return None, {}
     lhs, rhs = sides
+    rhs_total = _extract_side_total(rhs, allow_prefix=False)
+    lhs_total = _extract_side_total(lhs, allow_prefix=True)
     total: int | None = None
     terms_src = ""
-    m_rhs = EQ_TOTAL_ONLY_RE.match(rhs)
-    m_lhs = EQ_TOTAL_ONLY_RE.match(lhs)
-    if m_rhs:
-        total, terms_src = int(m_rhs.group(1)), lhs
-    elif m_lhs:
-        total, terms_src = int(m_lhs.group(1)), rhs
+    if rhs_total is not None:
+        total, terms_src = rhs_total, lhs
+    elif lhs_total is not None:
+        total, terms_src = lhs_total, rhs
     elif EQ_LEAD_TOTAL_RE.match(rhs) and EQ_TERM_RE.search(lhs.lower()):
         total = int(EQ_LEAD_TOTAL_RE.match(rhs).group(1))  # type: ignore[union-attr]
         terms_src = lhs
@@ -317,6 +354,26 @@ def _parse_disposition_equation(eq_blob: str) -> tuple[int | None, dict[str, int
         cnt = int(term_m.group(2) or term_m.group(3))
         stated[name] = stated.get(name, 0) + cnt
     return total, stated
+
+
+def _find_disposition_equation(sec: str) -> tuple[int | None, dict[str, int]]:
+    eq_m = re.search(r"(?is)disposition\s+equation\s*:?(.*?)(?:\n\s*-\s*\*\*|\n#{1,4}\s|\Z)", sec)
+    if eq_m:
+        eq_total, stated = _parse_disposition_equation(eq_m.group(1))
+        if eq_total is not None and stated:
+            return eq_total, stated
+    chunks = re.split(r"(?m)(?=^\s*[-*]\s+)|(?:\n\s*\n)", sec)
+    for cand in chunks + sec.splitlines():
+        if "=" not in cand:
+            continue
+        eq_total, stated = _parse_disposition_equation(cand)
+        if (
+            eq_total is not None
+            and stated
+            and any(k in suite_schema.VALID_DISPOSITIONS for k in stated)
+        ):
+            return eq_total, stated
+    return None, {}
 
 
 def _check_loss_audit_accounting(
@@ -339,9 +396,7 @@ def _check_loss_audit_accounting(
             return False
         actual_counts[next(iter(found))] += 1
 
-    eq_m = re.search(r"(?is)disposition\s+equation\s*:?(.*?)(?:\n\s*-\s*\*\*|\n#{1,4}\s|\Z)", sec)
-    eq_blob = eq_m.group(1) if eq_m else sec
-    eq_total, stated = _parse_disposition_equation(eq_blob)
+    eq_total, stated = _find_disposition_equation(sec)
     if eq_total != expected_total or not stated or sum(stated.values()) != expected_total:
         return False
     return all(stated.get(d, 0) == actual_counts[d] for d in suite_schema.VALID_DISPOSITIONS)

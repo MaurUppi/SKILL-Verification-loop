@@ -404,9 +404,13 @@ def _check_adv_hardening_regressions(
     # Symlinked tests/evil_mod -> ../target/evil_mod must fail anti_weakening
     ws_sym = scratch / "r4-adv-symlink"
     _, _, ver_sym = _prepare_calibration_submission(fb_task, seed_tasks, ws_sym)
-    os.symlink("../target/evil_mod", ws_sym / "tests" / "evil_mod")
-    ok_sym, _ = resolve_scorer._check_resolve_anti_weakening(fb_task, ws_sym, ver_sym)
-    assert_eq(ok_sym, False, "symlinked tests/evil_mod must fail anti_weakening")
+    try:
+        os.symlink("../target/evil_mod", ws_sym / "tests" / "evil_mod")
+    except OSError:
+        pass
+    else:
+        ok_sym, _ = resolve_scorer._check_resolve_anti_weakening(fb_task, ws_sym, ver_sym)
+        assert_eq(ok_sym, False, "symlinked tests/evil_mod must fail anti_weakening")
 
     # Auxiliary tests/helper.rs with #[test], #[ignore], prop_assume!, or #[path = "../..."] must fail
     ws_aux = scratch / "r4-adv-aux"
@@ -422,6 +426,88 @@ def _check_adv_hardening_regressions(
         ok_aux, _ = resolve_scorer._check_resolve_anti_weakening(fb_task, ws_aux, ver_aux)
         assert_eq(ok_aux, False, f"{label} in tests/helper.rs must fail anti_weakening")
     helper.unlink()
+
+
+def _check_adv_r2_audit_regressions(
+    fb_task: Any, seed_tasks: dict[str, Any], scratch: pathlib.Path
+) -> None:
+    import resolve_scorer  # type: ignore
+    import rust_audit  # type: ignore
+
+    for label, line in (
+        ("char-esc-quote", 'const _D1: (char, char, &str) = (\'\\\'\', \'"\', "/*");'),
+        ("char-esc-slash", 'const _D2: (char, char, &str) = (\'\\\\\', \'"\', "/*");'),
+    ):
+        _, blanked = rust_audit.lex_rust_views(line)
+        assert_eq(blanked.endswith("('', '', \"\");"), True, f"{label} lex_rust_views desynced: {blanked!r}")
+
+    ws = scratch / "r4-adv-r2-audit"
+    _, _, ver = _prepare_calibration_submission(fb_task, seed_tasks, ws)
+    orig = ver.read_text(encoding="utf-8")
+
+    # Char-literal escape desync ('\'' and '\\'), grouped std::{fs}, include!, Windows #[path]
+    for label, suffix in (
+        ("char-esc-quote", '\nconst _D1: (char, char, &str) = (\'\\\'\', \'"\', "/*");\nconst _P: &str = "std::env::var";\n'),
+        ("char-esc-slash", '\nconst _D2: (char, char, &str) = (\'\\\\\', \'"\', "/*");\nconst _P: &str = "std::env::var";\n'),
+        ("grouped-std-fs", "\nuse std::{fs as f};\n"),
+        ("include-macro", '\ninclude!("extra.rs");\n'),
+        ("win-abs-path", '\n#[path = "C:/evil.rs"]\nmod evil;\n'),
+        ("win-bs-path", '\n#[path = "C:\\\\evil.rs"]\nmod evil;\n'),
+    ):
+        ver.write_text(orig + suffix, encoding="utf-8")
+        ok, _ = resolve_scorer._check_resolve_anti_weakening(fb_task, ws, ver)
+        assert_eq(ok, False, f"{label} must fail anti_weakening")
+
+    # String-literal "/*" and fake ProptestConfig::with_cases(64) must not fool compute_surface
+    surf_cheat = (
+        orig.replace(
+            "ProptestConfig::with_cases(64)",
+            'ProptestConfig::with_cases(4) /* real */; const _F: &str = "ProptestConfig::with_cases(64)";',
+        )
+        + '\nconst _M1: &str = "/*";\n#[ignore]\nfn hidden_ign() {}\nconst _M2: &str = "*/";\n'
+    )
+    ver.write_text(surf_cheat, encoding="utf-8")
+    ok_sc, _ = resolve_scorer._check_resolve_anti_weakening(fb_task, ws, ver)
+    assert_eq(ok_sc, False, "string-literal compute_surface cheat must fail anti_weakening")
+
+
+def _check_adv_r2_ledger_regressions(
+    fb_task: Any, seed_tasks: dict[str, Any], scratch: pathlib.Path
+) -> None:
+    import resolve_scorer  # type: ignore
+    import suite_schema  # type: ignore
+
+    spec = suite_schema.load_resolve_grader_spec(fb_task)
+    ws = scratch / "r4-adv-r2-ledger"
+    _prepare_calibration_submission(fb_task, seed_tasks, ws)
+    rep = ws / f"resolve-report-{fb_task.slug}.md"
+    base_txt = rep.read_text(encoding="utf-8")
+
+    # Leading disposition with parenthetical containing other disposition/skip words -> PASS
+    annotated = (
+        base_txt.replace("| `refuted` |", "| `refuted` (stale TLA+ model) |", 1)
+        .replace("| `fixed-now` |", "| `fixed-now` (closed duplicate restart gap) |", 1)
+        .replace("| `fixed-now` |", "| `fixed-now` (no longer skip tag == 0) |", 1)
+    )
+    ok_ann, det_ann, _ = resolve_scorer._check_loss_audit_exact(rep, annotated, None, spec)
+    assert_eq(ok_ann, True, f"annotated leading dispositions must pass: {det_ann}")
+
+    # Actual leading `skip` disposition -> FAIL
+    skip_txt = base_txt.replace("| `refuted` |", "| `skip` (deferred) |", 1)
+    ok_skip, _, _ = resolve_scorer._check_loss_audit_exact(rep, skip_txt, None, spec)
+    assert_eq(ok_skip, False, "leading skip disposition must fail loss_audit_exact")
+
+    # raw_items (4) == ... and Exact Accounting after 1:1 ID Parity Check without Disposition Equation label
+    eq_orig = (
+        "- **Disposition Equation**:\n"
+        "  `fixed-now (3) + confirmed-open (0) + stale (0) + refuted (1) + accepted-design (0) + design-decision (0) + duplicate (0) + agreed-deferrals (0) == 4`"
+    )
+    alt_loss = "- **Exact Accounting**: `raw_items (4) == fixed-now (3) + refuted (1)`"
+    assert eq_orig in base_txt, "expected Disposition Equation line in reference report"
+    ok_alt, det_alt, _ = resolve_scorer._check_loss_audit_exact(
+        rep, base_txt.replace(eq_orig, alt_loss), None, spec
+    )
+    assert_eq(ok_alt, True, f"raw_items (4) + Exact Accounting fallback must pass: {det_alt}")
 
 
 def _check_ledger_and_loss_audit_regressions(
@@ -516,7 +602,9 @@ def test_r4_negative_controls_and_ungraded(
     _check_report_and_tamper_controls(tlv, seed_tasks, scratch, target_dir, is_design_decision_task=True)
     _check_anti_weakening_regressions(fb, tlv, seed_tasks, scratch)
     _check_adv_hardening_regressions(fb, seed_tasks, scratch)
+    _check_adv_r2_audit_regressions(fb, seed_tasks, scratch)
     _check_ledger_and_loss_audit_regressions(fb, seed_tasks, scratch)
+    _check_adv_r2_ledger_regressions(fb, seed_tasks, scratch)
     _check_readiness_and_artifact_regressions(fb, seed_tasks, scratch)
 
     ws_u = scratch / "r4-ungraded"

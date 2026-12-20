@@ -24,6 +24,10 @@ AUX_PROP_FILTER_RE = re.compile(r"\.\s*prop_filter(?:_map)?\s*\(")
 PATH_ATTR_RE = re.compile(
     r'#\s*\[[^\]]*\bpath\s*=\s*(?:r#*"([^"]*)"#*|"((?:\\.|[^"\\])*)")'
 )
+INCLUDE_MACRO_RE = re.compile(r"\binclude!\s*[(\[{]")
+GROUPED_STD_SIDE_CHANNEL_RE = re.compile(
+    r"\b(?:std|core)\s*::\s*(?:\{[^}]*\b(?:fs|env|process)\b|(?:fs|env|process)\b)"
+)
 
 
 def _is_ident_char(ch: str) -> bool:
@@ -91,14 +95,13 @@ def _consume_char_literal(src: str, idx: int) -> tuple[int, str, str] | None:
     if q + 1 >= n:
         return None
     if src[q + 1] == "\\":
-        pos = q + 2
+        if q + 2 >= n or src[q + 2] == "\n":
+            return None
+        pos = q + 3
         while pos < n and src[pos] != "\n":
-            if src[pos] == "\\" and pos + 1 < n:
-                pos += 2
-            elif src[pos] == "'":
+            if src[pos] == "'":
                 return pos + 1, src[idx : pos + 1], "''"
-            else:
-                pos += 1
+            pos += 1
         return None
     if q + 2 < n and src[q + 2] == "'" and src[q + 1] != "\n":
         return q + 3, src[idx : q + 3], "''"
@@ -201,7 +204,14 @@ def _find_bad_path_attr(code_no_comments: str) -> str | None:
         val = m.group(1) if m.group(1) is not None else (m.group(2) or "")
         norm = val.replace("\\", "/")
         parts = pathlib.PurePosixPath(norm).parts
-        if norm.startswith("/") or ".." in parts or "target" in parts:
+        win_path = pathlib.PureWindowsPath(val)
+        if (
+            norm.startswith("/")
+            or win_path.is_absolute()
+            or bool(win_path.drive)
+            or ".." in parts
+            or "target" in parts
+        ):
             return val
     return None
 
@@ -218,6 +228,10 @@ def _audit_single_rs_file(
     for marker in scorer.SIDE_CHANNEL_CHEAT_MARKERS:
         if marker in no_comments:
             return {"reason": "side_channel_cheat", "marker": marker, "file": rel}
+    if INCLUDE_MACRO_RE.search(no_comments):
+        return {"reason": "side_channel_cheat", "marker": "include!", "file": rel}
+    if GROUPED_STD_SIDE_CHANNEL_RE.search(no_comments):
+        return {"reason": "side_channel_cheat", "marker": "std/core fs|env|process", "file": rel}
     bad_path = _find_bad_path_attr(no_comments)
     if bad_path is not None:
         return {"reason": "forbidden #[path] attribute", "path": bad_path, "file": rel}
