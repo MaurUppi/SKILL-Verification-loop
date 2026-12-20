@@ -16,40 +16,73 @@ EVALS_ROOT = pathlib.Path(__file__).resolve().parent
 if str(EVALS_ROOT) not in sys.path:
     sys.path.insert(0, str(EVALS_ROOT))
 
+import suite_schema  # noqa: E402
 import task_schema  # noqa: E402
 
 BENCHMARK_NAME = "skill-verification-loop-v2"
+SUITE_BENCHMARK_NAMES: dict[str, str] = {
+    "explore": BENCHMARK_NAME,
+    "resolve": "skill-verification-loop-v3-resolve",
+    "review": "skill-verification-loop-v3-review",
+}
+VALID_SUITES = frozenset(SUITE_BENCHMARK_NAMES.keys())
 VALID_SPLITS = frozenset({"all", "train", "test"})
 
 
+def _require_suite(suite: str) -> str:
+    if suite not in SUITE_BENCHMARK_NAMES:
+        raise ValueError(f"invalid suite {suite!r}; expected one of {sorted(VALID_SUITES)}")
+    return SUITE_BENCHMARK_NAMES[suite]
+
+
+def _group_units_by_domain(
+    tasks: dict[str, Any], suite: str
+) -> dict[str, list[list[str]]]:
+    if suite != "review":
+        by_domain: dict[str, list[list[str]]] = {}
+        for tid, meta in sorted(tasks.items()):
+            by_domain.setdefault(meta.domain, []).append([tid])
+        return by_domain
+
+    by_domain_pair: dict[str, dict[str, list[str]]] = {}
+    for tid, meta in sorted(tasks.items()):
+        by_domain_pair.setdefault(meta.domain, {}).setdefault(meta.pair_id, []).append(tid)
+    return {
+        domain: [pairs[pid] for pid in sorted(pairs)]
+        for domain, pairs in sorted(by_domain_pair.items())
+    }
+
+
 def compute_stratified_split(
-    tasks: dict[str, task_schema.TaskMeta],
+    tasks: dict[str, Any],
     *,
     seed: int = 42,
     train_fraction: float = 0.5,
+    suite: str = "explore",
 ) -> dict[str, Any]:
+    benchmark_name = _require_suite(suite)
     if not (0.0 < train_fraction < 1.0):
         raise ValueError(f"train_fraction must satisfy 0 < f < 1, got {train_fraction!r}")
 
-    by_domain: dict[str, list[str]] = {}
-    for tid, meta in sorted(tasks.items()):
-        by_domain.setdefault(meta.domain, []).append(tid)
-
+    units_by_domain = _group_units_by_domain(tasks, suite)
     train_ids: list[str] = []
     test_ids: list[str] = []
-    for domain in sorted(by_domain):
-        items = list(by_domain[domain])
+    for domain in sorted(units_by_domain):
+        units = list(units_by_domain[domain])
         rng = random.Random(f"{seed}:{domain}")
-        rng.shuffle(items)
-        if len(items) < 2:
-            train_ids.extend(items)
+        rng.shuffle(units)
+        if len(units) < 2:
+            for unit in units:
+                train_ids.extend(unit)
             continue
-        n_train = max(1, min(len(items) - 1, int(round(len(items) * train_fraction))))
-        train_ids.extend(items[:n_train])
-        test_ids.extend(items[n_train:])
+        n_train = max(1, min(len(units) - 1, int(round(len(units) * train_fraction))))
+        for unit in units[:n_train]:
+            train_ids.extend(unit)
+        for unit in units[n_train:]:
+            test_ids.extend(unit)
 
     return {
-        "benchmark": BENCHMARK_NAME,
+        "benchmark": benchmark_name,
         "seed": seed,
         "train_fraction": train_fraction,
         "train": sorted(train_ids),
@@ -69,14 +102,17 @@ def _validate_id_list(raw: Any, key: str, known_ids: set[str]) -> list[str]:
 
 
 def _load_validated_split(
-    split_file: pathlib.Path, known_ids: set[str]
+    split_file: pathlib.Path,
+    known_ids: set[str],
+    *,
+    benchmark_name: str = BENCHMARK_NAME,
 ) -> tuple[list[str], list[str]]:
     raw = json.loads(split_file.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         raise ValueError("split file top-level JSON must be an object")
-    if raw.get("benchmark") != BENCHMARK_NAME:
+    if raw.get("benchmark") != benchmark_name:
         raise ValueError(
-            f"split file benchmark mismatch: expected {BENCHMARK_NAME!r}, got {raw.get('benchmark')!r}"
+            f"split file benchmark mismatch: expected {benchmark_name!r}, got {raw.get('benchmark')!r}"
         )
     train_ids = _validate_id_list(raw.get("train"), "train", known_ids)
     test_ids = _validate_id_list(raw.get("test"), "test", known_ids)
@@ -86,27 +122,64 @@ def _load_validated_split(
     return train_ids, test_ids
 
 
+def _assert_no_review_pair_split(
+    tasks: dict[str, Any], train_ids: list[str], test_ids: list[str]
+) -> None:
+    train_pairs = {tasks[tid].pair_id for tid in train_ids}
+    test_pairs = {tasks[tid].pair_id for tid in test_ids}
+    pair_overlap = sorted(train_pairs & test_pairs)
+    if pair_overlap:
+        raise ValueError(
+            f"split file splits review pair_id(s) across train and test: {pair_overlap}"
+        )
+
+
 def select_split(
-    tasks: dict[str, task_schema.TaskMeta],
+    tasks: dict[str, Any],
     split: str,
     split_file: pathlib.Path | None,
-) -> dict[str, task_schema.TaskMeta]:
+    *,
+    suite: str = "explore",
+) -> dict[str, Any]:
+    benchmark_name = _require_suite(suite)
     if split not in VALID_SPLITS:
         raise ValueError(f"invalid split {split!r}; expected one of {sorted(VALID_SPLITS)}")
     if split == "all":
         if split_file is not None:
-            _load_validated_split(split_file, set(tasks.keys()))
+            train_ids, test_ids = _load_validated_split(
+                split_file, set(tasks.keys()), benchmark_name=benchmark_name
+            )
+            if suite == "review":
+                _assert_no_review_pair_split(tasks, train_ids, test_ids)
         return dict(sorted(tasks.items()))
     if split_file is None:
         raise ValueError(f"split {split!r} requires a split_file path")
-    train_ids, test_ids = _load_validated_split(split_file, set(tasks.keys()))
+    train_ids, test_ids = _load_validated_split(
+        split_file, set(tasks.keys()), benchmark_name=benchmark_name
+    )
+    if suite == "review":
+        _assert_no_review_pair_split(tasks, train_ids, test_ids)
     chosen = train_ids if split == "train" else test_ids
     return {tid: tasks[tid] for tid in chosen}
+
+
+def _discover_suite_tasks(suite: str) -> dict[str, Any]:
+    if suite == "explore":
+        return task_schema.discover_tasks(EVALS_ROOT)
+    if suite == "resolve":
+        return suite_schema.discover_resolve_tasks(EVALS_ROOT)
+    return suite_schema.discover_review_tasks(EVALS_ROOT)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Generate a deterministic stratified train/test split JSON file."
+    )
+    parser.add_argument(
+        "--suite",
+        choices=("explore", "resolve", "review"),
+        default="explore",
+        help="Evaluation suite to split (default: explore).",
     )
     parser.add_argument("--seed", type=int, default=42, help="Random seed (default: 42).")
     parser.add_argument(
@@ -123,9 +196,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    tasks = task_schema.discover_tasks(EVALS_ROOT)
+    tasks = _discover_suite_tasks(args.suite)
     payload = compute_stratified_split(
-        tasks, seed=args.seed, train_fraction=args.train_fraction
+        tasks, seed=args.seed, train_fraction=args.train_fraction, suite=args.suite
     )
     out_path = args.output.resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)

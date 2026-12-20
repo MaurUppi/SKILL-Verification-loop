@@ -584,9 +584,32 @@ def test_t7_t8_adapter_suite(scratch: pathlib.Path, target_dir: pathlib.Path) ->
     test_evals_adapter.test_t8_adapter_e2e_smoke(scratch, target_dir)
 
 
+def _run_eval_script(
+    script_name: str, scratch_sub: pathlib.Path, target_dir: pathlib.Path, label: str
+) -> None:
+    cmd = [
+        sys.executable,
+        "-B",
+        str(REPO_ROOT / "evals" / script_name),
+        "--scratch",
+        str(scratch_sub),
+        "--target-dir",
+        str(target_dir),
+    ]
+    proc = subprocess.run(cmd, check=False)
+    assert_eq(proc.returncode, 0, f"{label} ({script_name}) failed with rc={proc.returncode}")
+    print(f"[PASS] {label}")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run deterministic tests for SKILL-Verification-loop.")
     parser.add_argument("--scratch", type=pathlib.Path, required=True, help="Writable scratch directory.")
+    parser.add_argument(
+        "--suite",
+        choices=("explore", "resolve", "review", "loop", "all"),
+        default="all",
+        help="Deterministic test suite to run (default: all).",
+    )
     parser.add_argument(
         "--baseline-runner",
         type=pathlib.Path,
@@ -599,13 +622,39 @@ def main(argv: list[str] | None = None) -> int:
     target_dir = scratch / "det-target"
     target_dir.mkdir(parents=True, exist_ok=True)
 
-    test_p0_validator_and_budgets(scratch)
-    test_p1_workspace_and_uncovered(scratch, args.baseline_runner)
-    test_p1_timeout_process_group(scratch)
-    test_p2_verifier_baseline(scratch)
-    test_no_pycache()
-    test_t6_foundation_and_corpus(scratch, target_dir)
-    test_t7_t8_adapter_suite(scratch, target_dir)
+    if args.suite in ("explore", "all"):
+        test_p0_validator_and_budgets(scratch)
+        test_p1_workspace_and_uncovered(scratch, args.baseline_runner)
+        test_p1_timeout_process_group(scratch)
+        test_p2_verifier_baseline(scratch)
+        test_no_pycache()
+        test_t6_foundation_and_corpus(scratch, target_dir)
+        test_t7_t8_adapter_suite(scratch, target_dir)
+
+    if args.suite in ("resolve", "all"):
+        _run_eval_script(
+            "test_evals_resolve.py",
+            scratch / "t9-resolve",
+            target_dir,
+            "T9: Evals v3 verification-resolve suite (R1-R5)",
+        )
+
+    if args.suite in ("review", "all"):
+        _run_eval_script(
+            "test_evals_review.py",
+            scratch / "t10-review",
+            target_dir,
+            "T10: Evals v3 paired verification-review suite (V1-V4)",
+        )
+
+    if args.suite in ("loop", "all"):
+        _run_eval_script(
+            "test_evals_loop.py",
+            scratch / "t11-loop",
+            target_dir,
+            "T11: Evals v3 verification-loop contracts, splits & multi-suite adapter (L1-L5)",
+        )
+
     print("\nALL DETERMINISTIC TESTS PASSED.")
     return 0
 

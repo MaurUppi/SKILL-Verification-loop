@@ -26,9 +26,14 @@ if str(EVALS_ROOT) not in sys.path:
 
 import build_seed_repo  # noqa: E402
 import isolation  # noqa: E402
+import resolve_scorer  # noqa: E402
+import review_scorer  # noqa: E402
 import scorer  # noqa: E402
 import split_tasks  # noqa: E402
+import suite_schema  # noqa: E402
 import task_schema  # noqa: E402
+
+VALID_SUITES: frozenset[str] = frozenset({"explore", "resolve", "review"})
 
 BANNED_PROMPT_WORDS: tuple[str, ...] = (
     "benchmark",
@@ -288,12 +293,16 @@ class VerificationLoopAdapter:
         self,
         work_root: pathlib.Path,
         *,
+        suite: str = "explore",
         evals_root: pathlib.Path | None = None,
         repo_root: pathlib.Path | None = None,
         split_file: pathlib.Path | None = None,
         target_dir: pathlib.Path | None = None,
         executor: Callable[..., pathlib.Path] | None = None,
     ) -> None:
+        if suite not in VALID_SUITES:
+            raise ValueError(f"invalid suite {suite!r}; expected one of {sorted(VALID_SUITES)}")
+        self.suite = suite
         self.work_root = work_root.resolve()
         self.work_root.mkdir(parents=True, exist_ok=True)
         self.evals_root = (evals_root or EVALS_ROOT).resolve()
@@ -301,13 +310,13 @@ class VerificationLoopAdapter:
         self.split_file = split_file.resolve() if split_file is not None else None
         self.target_dir = target_dir.resolve() if target_dir is not None else None
         self._executor = executor
-        self._tasks = task_schema.discover_tasks(self.evals_root)
+        self._tasks = self._discover_tasks()
         self._source_lock = threading.Lock()
         self._base_lock = threading.Lock()
         self._source_fps: dict[str, str] = {}
         self.substrate = VerificationSubstrate()
         self.spec = AdapterSpec(
-            name=split_tasks.BENCHMARK_NAME,
+            name=split_tasks.SUITE_BENCHMARK_NAMES[self.suite],
             runs_root=self.work_root / "runs",
             install_mode="workspace_config",
             prompts=DEFAULT_PROMPTS,
@@ -317,42 +326,77 @@ class VerificationLoopAdapter:
             },
         )
 
-    def _get_task(self, task_id: str) -> task_schema.TaskMeta:
+    def _discover_tasks(self) -> dict[str, Any]:
+        if self.suite == "explore":
+            return task_schema.discover_tasks(self.evals_root)
+        if self.suite == "resolve":
+            return suite_schema.discover_resolve_tasks(self.evals_root)
+        return suite_schema.discover_review_tasks(self.evals_root)
+
+    def _get_task(self, task_id: str) -> Any:
         if task_id not in self._tasks:
             raise KeyError(f"unknown task_id: {task_id!r}")
         return self._tasks[task_id]
 
     def tasks(self, split: str = "all") -> list[str]:
-        selected = split_tasks.select_split(self._tasks, split, self.split_file)
+        selected = split_tasks.select_split(
+            self._tasks, split, self.split_file, suite=self.suite
+        )
         return sorted(selected.keys())
 
     def domain_of(self, task_id: str) -> str:
         return self._get_task(task_id).domain
 
     def task_prompt(self, task_id: str) -> str:
-        prompt = task_schema.load_task_prompt(self._get_task(task_id))
+        task = self._get_task(task_id)
+        if self.suite == "explore":
+            prompt = task_schema.load_task_prompt(task)
+        elif self.suite == "resolve":
+            prompt = suite_schema.load_resolve_task_prompt(task)
+        else:
+            prompt = suite_schema.load_review_task_prompt(task)
         low = prompt.lower()
         for bad in BANNED_PROMPT_WORDS:
             if bad in low:
                 raise ValueError(f"banned word {bad!r} found in task prompt for {task_id}")
         return prompt
 
+    def _task_source_dir(self, task: Any) -> pathlib.Path:
+        if self.suite == "explore":
+            return self.work_root / "sources" / f"{task.domain}-{task.slug}"
+        if self.suite == "resolve":
+            return self.work_root / "sources" / "resolve" / f"{task.domain}-{task.slug}"
+        return self.work_root / "sources" / "review" / f"{task.domain}-{task.slug}-{task.variant}"
+
+    def _materialize_source_dir(self, task: Any, src_dir: pathlib.Path) -> None:
+        if self.suite == "explore":
+            build_seed_repo.build_task_seed_repo(task.task_id, src_dir)
+        elif self.suite == "resolve":
+            suite_schema.materialize_resolve_workspace(task, self.evals_root, src_dir)
+        else:
+            suite_schema.materialize_review_workspace(task, self.evals_root, src_dir)
+
     def task_files(self, task_id: str) -> pathlib.Path | None:
         task = self._get_task(task_id)
-        slug_key = f"{task.domain}-{task.slug}"
-        src_dir = self.work_root / "sources" / slug_key
+        src_dir = self._task_source_dir(task)
+        git_marker = (src_dir / ".git") if self.suite == "explore" else (src_dir / "seed_repo" / ".git")
         prompt = self.task_prompt(task_id)
         with self._source_lock:
             cached_fp = self._source_fps.get(task_id)
-            if not (src_dir.is_dir() and (src_dir / ".git").is_dir() and cached_fp):
-                build_seed_repo.build_task_seed_repo(task.task_id, src_dir)
-                self._source_fps[task_id] = isolation.inputs_fingerprint(prompt, src_dir)
-            elif isolation.inputs_fingerprint(prompt, src_dir) != cached_fp:
-                build_seed_repo.build_task_seed_repo(task.task_id, src_dir)
+            needs_build = not (src_dir.is_dir() and git_marker.is_dir() and cached_fp)
+            if not needs_build and isolation.inputs_fingerprint(prompt, src_dir) != cached_fp:
+                needs_build = True
+            if needs_build:
+                self._materialize_source_dir(task, src_dir)
                 self._source_fps[task_id] = isolation.inputs_fingerprint(prompt, src_dir)
             combined_globs = tuple(dict.fromkeys((*self.spec.leak_globs, *task.leak_globs)))
             isolation.assert_no_leak_paths(src_dir, combined_globs)
-            isolation.assert_no_grader_verdicts(src_dir)
+            markers = (
+                review_scorer.ALL_REVIEW_LEAK_MARKERS
+                if self.suite == "review"
+                else isolation.GRADER_VERDICT_MARKERS
+            )
+            isolation.assert_no_grader_verdicts(src_dir, markers=markers)
         return src_dir
 
     def base_harness(self) -> pathlib.Path:
@@ -411,6 +455,53 @@ class VerificationLoopAdapter:
     def _run_meta_path(self, safe_key: str) -> pathlib.Path:
         return self.work_root / "run_meta" / f"{safe_key}.json"
 
+    def _prepare_run_workspace(
+        self, task: Any, run_dir: pathlib.Path, run_id: str
+    ) -> tuple[pathlib.Path, dict[str, Any]]:
+        if self.suite == "explore":
+            run_dir.mkdir(parents=True, exist_ok=True)
+            seed_repo = run_dir / "seed_repo"
+            build_seed_repo.build_task_seed_repo(task.task_id, seed_repo)
+            meta: dict[str, Any] = {
+                "suite": "explore",
+                "task_id": task.task_id,
+                "run_id": run_id,
+                "run_dir": run_dir.as_posix(),
+                "expected_head_sha": _git_head(seed_repo),
+                "inputs_fingerprint": isolation.inputs_fingerprint(
+                    self.task_prompt(task.task_id), seed_repo
+                ),
+            }
+            return seed_repo, meta
+
+        if self.suite == "resolve":
+            seed_repo, head_sha, _ = suite_schema.materialize_resolve_workspace(
+                task, self.evals_root, run_dir
+            )
+            inv = sorted([a, b] for a, b in scorer._inventory_non_git_entries(seed_repo))
+            return seed_repo, {
+                "suite": "resolve",
+                "task_id": task.task_id,
+                "run_id": run_id,
+                "run_dir": run_dir.as_posix(),
+                "expected_head_sha": head_sha,
+                "pristine_inventory": inv,
+            }
+
+        seed_repo, head_sha, _, explore_path = suite_schema.materialize_review_workspace(
+            task, self.evals_root, run_dir
+        )
+        inv = sorted([a, b] for a, b in scorer._inventory_non_git_entries(seed_repo))
+        return seed_repo, {
+            "suite": "review",
+            "task_id": task.task_id,
+            "run_id": run_id,
+            "run_dir": run_dir.as_posix(),
+            "expected_head_sha": head_sha,
+            "pristine_explore_report": explore_path.read_text(encoding="utf-8"),
+            "pristine_inventory": inv,
+        }
+
     def execute(
         self,
         task_id: str,
@@ -427,7 +518,7 @@ class VerificationLoopAdapter:
         meta_path = self._run_meta_path(safe_key)
         if run_dir.is_dir() and meta_path.is_file():
             existing = json.loads(meta_path.read_text(encoding="utf-8"))
-            if existing.get("task_id") != task.task_id:
+            if existing.get("task_id") != task.task_id or existing.get("suite", "explore") != self.suite:
                 raise ValueError(
                     f"run_id {run_id!r} already bound to {existing.get('task_id')!r}, not {task.task_id!r}"
                 )
@@ -435,25 +526,20 @@ class VerificationLoopAdapter:
                 return run_dir
         if run_dir.exists():
             build_seed_repo.rmtree_safe(run_dir)
-        run_dir.mkdir(parents=True, exist_ok=True)
-        seed_repo = run_dir / "seed_repo"
-        build_seed_repo.build_task_seed_repo(task.task_id, seed_repo)
-        meta = {
-            "task_id": task.task_id,
-            "run_id": run_id,
-            "run_dir": run_dir.as_posix(),
-            "expected_head_sha": _git_head(seed_repo),
-            "inputs_fingerprint": isolation.inputs_fingerprint(self.task_prompt(task_id), seed_repo),
-        }
+        seed_repo, meta = self._prepare_run_workspace(task, run_dir, run_id)
         meta_path.parent.mkdir(parents=True, exist_ok=True)
         meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
         self._executor(task, seed_repo, harness_dir, run_dir, timeout)
         return run_dir
 
     def delivered(self, run_dir: pathlib.Path) -> bool:
-        has_cargo = (run_dir / "Cargo.toml").is_file()
+        if self.suite == "review":
+            return any(run_dir.glob("review-report-*.md"))
         tests_dir = run_dir / "tests"
         has_verifier = tests_dir.is_dir() and any(tests_dir.glob("*_verifier.rs"))
+        if self.suite == "resolve":
+            return has_verifier and any(run_dir.glob("resolve-report-*.md"))
+        has_cargo = (run_dir / "Cargo.toml").is_file()
         has_report = any(run_dir.glob("explore-report-*.md"))
         return has_cargo and has_verifier and has_report
 
@@ -466,16 +552,28 @@ class VerificationLoopAdapter:
             return text
         return f"{text[:obs_trunc]}\n...[TRUNCATED: {len(text)} -> {obs_trunc} chars]"
 
-    def deliverable_files(self, run_dir: pathlib.Path) -> dict[str, str]:
+    def _collect_deliverable_paths(self, run_dir: pathlib.Path) -> list[pathlib.Path]:
+        if self.suite == "review":
+            return sorted(run_dir.glob("review-report-*.md")) + sorted(run_dir.glob("explore-report-*.md"))
         candidates: list[pathlib.Path] = []
         cargo = run_dir / "Cargo.toml"
         if cargo.is_file():
             candidates.append(cargo)
-        candidates.extend(sorted(run_dir.glob("explore-report-*.md")))
         tests_dir = run_dir / "tests"
+        if self.suite == "resolve":
+            if tests_dir.is_dir():
+                candidates.extend(sorted(tests_dir.glob("*.rs")))
+            candidates.extend(sorted(run_dir.glob("resolve-report-*.md")))
+            candidates.extend(p for p in sorted(run_dir.glob("gap_check*")) if p.is_file())
+            return candidates
+        candidates.extend(sorted(run_dir.glob("explore-report-*.md")))
         if tests_dir.is_dir():
             candidates.extend(sorted(tests_dir.glob("*_verifier.rs")))
         candidates.extend(sorted(run_dir.glob("gap_check_*.json")))
+        return candidates
+
+    def deliverable_files(self, run_dir: pathlib.Path) -> dict[str, str]:
+        candidates = self._collect_deliverable_paths(run_dir)
         out: dict[str, str] = {}
         for path in sorted(candidates, key=lambda p: p.relative_to(run_dir).as_posix()):
             rel = path.relative_to(run_dir).as_posix()
@@ -487,29 +585,48 @@ class VerificationLoopAdapter:
         sections = [f"## {rel}\n\n{body.rstrip()}\n" for rel, body in files.items()]
         return "\n".join(sections)
 
-    def score(self, run_dir: pathlib.Path, task_id: str) -> dict[str, Any] | None:
-        task = self._get_task(task_id)
-        resolved_run = run_dir.resolve()
+    def _load_bound_meta(
+        self, resolved_run: pathlib.Path, expected_task_id: str
+    ) -> dict[str, Any] | None:
         meta_path = self._run_meta_path(resolved_run.name)
         if not meta_path.is_file():
             return None
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        if meta.get("task_id") != task.task_id:
+        if meta.get("task_id") != expected_task_id:
+            return None
+        if meta.get("suite", "explore") != self.suite:
             return None
         recorded_dir = meta.get("run_dir")
         if not recorded_dir or pathlib.Path(recorded_dir).resolve() != resolved_run:
             return None
+        return meta
+
+    def score(self, run_dir: pathlib.Path, task_id: str) -> dict[str, Any] | None:
+        task = self._get_task(task_id)
+        resolved_run = run_dir.resolve()
+        meta = self._load_bound_meta(resolved_run, task.task_id)
+        if meta is None:
+            return None
         seed_repo = resolved_run / "seed_repo"
         expected_head_sha = str(meta["expected_head_sha"])
-        expected_fp = str(meta.get("inputs_fingerprint", "")) or None
         score_work = self.work_root / "score_work" / resolved_run.name
-        report = scorer.score_submission(
-            task,
-            seed_repo,
-            expected_head_sha,
-            resolved_run,
-            score_work,
-            target_dir=self.target_dir,
-            expected_fingerprint=expected_fp,
-        )
+        raw_inv = meta.get("pristine_inventory")
+        pristine_inv = {(str(a), str(b)) for a, b in raw_inv} if isinstance(raw_inv, list) else None
+        if self.suite == "explore":
+            expected_fp = str(meta.get("inputs_fingerprint", "")) or None
+            report = scorer.score_submission(
+                task, seed_repo, expected_head_sha, resolved_run, score_work,
+                target_dir=self.target_dir, expected_fingerprint=expected_fp,
+            )
+        elif self.suite == "resolve":
+            report = resolve_scorer.score_resolve_submission(
+                task, self.evals_root, seed_repo, expected_head_sha, resolved_run, score_work,
+                target_dir=self.target_dir, pristine_inventory=pristine_inv,
+            )
+        else:
+            pristine_explore = str(meta.get("pristine_explore_report", ""))
+            report = review_scorer.score_review_submission(
+                task, self.evals_root, seed_repo, expected_head_sha, pristine_explore,
+                resolved_run, score_work, pristine_inventory=pristine_inv,
+            )
         return report.to_dict() if report.graded else None
