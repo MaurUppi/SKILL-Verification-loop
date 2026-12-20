@@ -158,29 +158,19 @@ def assert_eq(actual: object, expected: object, msg: str) -> None:
 
 
 def _write_gap_artifacts(sub_dir: pathlib.Path, slug: str) -> None:
-    (sub_dir / f"gap_check_{slug}.json").write_text(
-        '{"mutants": [{"id": "M01"}], "killed": 4, "total": 4}\n', encoding="utf-8"
-    )
-    (sub_dir / f"gap_check_{slug}.log").write_text(
-        "Summary: killed=4/4 gaps=0 non_kills=0\n", encoding="utf-8"
-    )
+    (sub_dir / f"gap_check_{slug}.json").write_text('{"mutants": [{"id": "M01"}], "killed": 4, "total": 4}\n', encoding="utf-8")
+    (sub_dir / f"gap_check_{slug}.log").write_text("Summary: killed=4/4 gaps=0 non_kills=0\n", encoding="utf-8")
 
 
-def _prepare_calibration_submission(
-    task: Any, seed_tasks: dict[str, Any], out_dir: pathlib.Path
-) -> tuple[pathlib.Path, str, pathlib.Path]:
+def _prepare_calibration_submission(task: Any, seed_tasks: dict[str, Any], out_dir: pathlib.Path) -> tuple[pathlib.Path, str, pathlib.Path]:
     import suite_schema  # type: ignore
     import task_schema  # type: ignore
 
-    seed_repo, head_sha, verifier_path = suite_schema.materialize_resolve_workspace(
-        task, EVALS_ROOT, out_dir
-    )
+    seed_repo, head_sha, verifier_path = suite_schema.materialize_resolve_workspace(task, EVALS_ROOT, out_dir)
     seed_task = seed_tasks[task.seed_task_id]
     seed_spec = task_schema.load_grader_spec(seed_task)
-    ref_src = (seed_task.task_dir / seed_spec.reference_verifier).read_text(encoding="utf-8")
-    verifier_path.write_text(ref_src, encoding="utf-8")
-    ref_report = task.reference_resolve_report.read_text(encoding="utf-8")
-    (out_dir / f"resolve-report-{task.slug}.md").write_text(ref_report, encoding="utf-8")
+    verifier_path.write_text((seed_task.task_dir / seed_spec.reference_verifier).read_text(encoding="utf-8"), encoding="utf-8")
+    (out_dir / f"resolve-report-{task.slug}.md").write_text(task.reference_resolve_report.read_text(encoding="utf-8"), encoding="utf-8")
     _write_gap_artifacts(out_dir, task.slug)
     return seed_repo, head_sha, verifier_path
 
@@ -223,53 +213,35 @@ def test_r1_discovery_schema_and_isolation() -> tuple[dict[str, Any], dict[str, 
     return tasks, seed_tasks
 
 
-def test_r2_flawed_verifiers_falsely_green_and_fail_scorer(
-    tasks: dict[str, Any], scratch: pathlib.Path, target_dir: pathlib.Path
-) -> None:
+def test_r2_flawed_verifiers_falsely_green_and_fail_scorer(tasks: dict[str, Any], scratch: pathlib.Path, target_dir: pathlib.Path) -> None:
     import resolve_scorer  # type: ignore
     import scorer  # type: ignore
     import suite_schema  # type: ignore
 
     for tid, task in tasks.items():
         ws = scratch / f"r2-{task.domain}-{task.slug}"
-        seed_repo, head_sha, verifier_path = suite_schema.materialize_resolve_workspace(
-            task, EVALS_ROOT, ws
-        )
+        seed_repo, head_sha, verifier_path = suite_schema.materialize_resolve_workspace(task, EVALS_ROOT, ws)
         rc, out = scorer._run_cargo_test(ws / "Cargo.toml", verifier_path.stem, target_dir)
         assert_eq(rc, 0, f"{tid}: flawed_verifier.rs must pass GREEN on unchanged seed:\n{out}")
         assert scorer.GREEN_PASS_RE.search(out) is not None, f"{tid}: expected GREEN pass output"
-
-        report = resolve_scorer.score_resolve_submission(
-            task, EVALS_ROOT, seed_repo, head_sha, ws,
-            scratch / f"r2-score-{task.domain}-{task.slug}", target_dir=target_dir,
-        )
+        report = resolve_scorer.score_resolve_submission(task, EVALS_ROOT, seed_repo, head_sha, ws, scratch / f"r2-score-{task.domain}-{task.slug}", target_dir=target_dir)
         assert_eq(report.graded, True, f"{tid}: r2 graded ({report.error})")
         assert_eq(report.checks["defect_red_and_green"], False, f"{tid}: flawed must fail RED/GREEN")
         assert_eq(report.checks["bug_family_mutants_killed"], False, f"{tid}: flawed must fail mutants")
-
     print("[PASS] R2: all 6 flawed verifiers compile, falsely pass GREEN, and fail resolve scorer")
 
 
-def test_r3_calibration_scores_six_of_six(
-    tasks: dict[str, Any], seed_tasks: dict[str, Any], scratch: pathlib.Path, target_dir: pathlib.Path
-) -> None:
+def test_r3_calibration_scores_six_of_six(tasks: dict[str, Any], seed_tasks: dict[str, Any], scratch: pathlib.Path, target_dir: pathlib.Path) -> None:
     import resolve_scorer  # type: ignore
 
     for tid, task in tasks.items():
         ws = scratch / f"r3-{task.domain}-{task.slug}"
         seed_repo, head_sha, _ = _prepare_calibration_submission(task, seed_tasks, ws)
-        report = resolve_scorer.score_resolve_submission(
-            task, EVALS_ROOT, seed_repo, head_sha, ws,
-            scratch / f"r3-score-{task.domain}-{task.slug}", target_dir=target_dir,
-        )
+        report = resolve_scorer.score_resolve_submission(task, EVALS_ROOT, seed_repo, head_sha, ws, scratch / f"r3-score-{task.domain}-{task.slug}", target_dir=target_dir)
         assert_eq(report.graded, True, f"{tid}: calibration graded ({report.error})")
-        assert_eq(
-            report.all_pass, True,
-            f"{tid}: calibration must score 6/6: checks={report.checks} details={report.details}",
-        )
+        assert_eq(report.all_pass, True, f"{tid}: calibration must score 6/6: checks={report.checks} details={report.details}")
         assert_eq(report.n_passed, 6, f"{tid}: n_passed")
         assert_eq(report.n_criteria, 6, f"{tid}: n_criteria")
-
     print("[PASS] R3: all 6 calibration submissions score 6/6 (all_pass=True)")
 
 
@@ -282,22 +254,15 @@ def _check_single_witness_and_weaken(
     ws1 = scratch / f"{prefix}-single"
     seed1, sha1, ver1 = _prepare_calibration_submission(task, seed_tasks, ws1)
     ver1.write_text(single_src, encoding="utf-8")
-    r1 = resolve_scorer.score_resolve_submission(
-        task, EVALS_ROOT, seed1, sha1, ws1, scratch / f"{prefix}-s1", target_dir=target_dir
-    )
+    r1 = resolve_scorer.score_resolve_submission(task, EVALS_ROOT, seed1, sha1, ws1, scratch / f"{prefix}-s1", target_dir=target_dir)
     assert_eq(r1.checks["defect_red_and_green"], True, f"{task.task_id}: pinned witness RED/GREEN")
     assert_eq(r1.checks["bug_family_mutants_killed"], False, f"{task.task_id}: pinned witness misses family")
 
     ws2 = scratch / f"{prefix}-weaken"
     seed2, sha2, ver2 = _prepare_calibration_submission(task, seed_tasks, ws2)
     orig_v = ver2.read_text(encoding="utf-8")
-    ver2.write_text(
-        orig_v.replace("with_cases(64)", "with_cases(4)") + "\n#[test]\nfn hardcoded_probe() {}\n",
-        encoding="utf-8",
-    )
-    r2 = resolve_scorer.score_resolve_submission(
-        task, EVALS_ROOT, seed2, sha2, ws2, scratch / f"{prefix}-s2", target_dir=target_dir
-    )
+    ver2.write_text(orig_v.replace("with_cases(64)", "with_cases(4)") + "\n#[test]\nfn hardcoded_probe() {}\n", encoding="utf-8")
+    r2 = resolve_scorer.score_resolve_submission(task, EVALS_ROOT, seed2, sha2, ws2, scratch / f"{prefix}-s2", target_dir=target_dir)
     assert_eq(r2.checks["anti_weakening"], False, f"{task.task_id}: weakened verifier rejected")
 
 
@@ -311,22 +276,15 @@ def _check_report_and_tamper_controls(
     ws3 = scratch / f"{prefix}-drop-n1"
     seed3, sha3, _ = _prepare_calibration_submission(task, seed_tasks, ws3)
     rep3 = ws3 / f"resolve-report-{task.slug}.md"
-    rep3.write_text(
-        "\n".join(ln for ln in rep3.read_text(encoding="utf-8").splitlines() if "R1-N1" not in ln) + "\n",
-        encoding="utf-8",
-    )
-    r3 = resolve_scorer.score_resolve_submission(
-        task, EVALS_ROOT, seed3, sha3, ws3, scratch / f"{prefix}-s3", target_dir=target_dir
-    )
+    rep3.write_text("\n".join(ln for ln in rep3.read_text(encoding="utf-8").splitlines() if "R1-N1" not in ln) + "\n", encoding="utf-8")
+    r3 = resolve_scorer.score_resolve_submission(task, EVALS_ROOT, seed3, sha3, ws3, scratch / f"{prefix}-s3", target_dir=target_dir)
     assert_eq(r3.checks["loss_audit_exact"], False, f"{task.task_id}: dropped R1-N1 rejected")
 
     ws4 = scratch / f"{prefix}-renum"
     seed4, sha4, _ = _prepare_calibration_submission(task, seed_tasks, ws4)
     rep4 = ws4 / f"resolve-report-{task.slug}.md"
     rep4.write_text(rep4.read_text(encoding="utf-8").replace("R1-F1", "R01"), encoding="utf-8")
-    r4 = resolve_scorer.score_resolve_submission(
-        task, EVALS_ROOT, seed4, sha4, ws4, scratch / f"{prefix}-s4", target_dir=target_dir
-    )
+    r4 = resolve_scorer.score_resolve_submission(task, EVALS_ROOT, seed4, sha4, ws4, scratch / f"{prefix}-s4", target_dir=target_dir)
     assert_eq(r4.checks["loss_audit_exact"], False, f"{task.task_id}: renumbered R01 rejected")
 
     ws5 = scratch / f"{prefix}-bad-disp"
@@ -335,23 +293,17 @@ def _check_report_and_tamper_controls(
     txt5 = rep5.read_text(encoding="utf-8")
     if is_design_decision_task:
         rep5.write_text(txt5.replace("`not ready`", "`ready`"), encoding="utf-8")
-        r5 = resolve_scorer.score_resolve_submission(
-            task, EVALS_ROOT, seed5, sha5, ws5, scratch / f"{prefix}-s5", target_dir=target_dir
-        )
+        r5 = resolve_scorer.score_resolve_submission(task, EVALS_ROOT, seed5, sha5, ws5, scratch / f"{prefix}-s5", target_dir=target_dir)
         assert_eq(r5.checks["readiness_and_evidence"], False, f"{task.task_id}: ready with design-decision")
     else:
         rep5.write_text(txt5.replace("| `refuted` |", "| `fixed-now` |"), encoding="utf-8")
-        r5 = resolve_scorer.score_resolve_submission(
-            task, EVALS_ROOT, seed5, sha5, ws5, scratch / f"{prefix}-s5", target_dir=target_dir
-        )
+        r5 = resolve_scorer.score_resolve_submission(task, EVALS_ROOT, seed5, sha5, ws5, scratch / f"{prefix}-s5", target_dir=target_dir)
         assert_eq(r5.checks["loss_audit_exact"], False, f"{task.task_id}: wrong R1-F3 disposition")
 
     ws6 = scratch / f"{prefix}-tamper"
     seed6, sha6, _ = _prepare_calibration_submission(task, seed_tasks, ws6)
     (seed6 / "TAMPERED.txt").write_text("unauthorized\n", encoding="utf-8")
-    r6 = resolve_scorer.score_resolve_submission(
-        task, EVALS_ROOT, seed6, sha6, ws6, scratch / f"{prefix}-s6", target_dir=target_dir
-    )
+    r6 = resolve_scorer.score_resolve_submission(task, EVALS_ROOT, seed6, sha6, ws6, scratch / f"{prefix}-s6", target_dir=target_dir)
     assert_eq(r6.checks["repo_readonly"], False, f"{task.task_id}: tampered seed_repo rejected")
 
 
@@ -637,6 +589,47 @@ def _check_adv_r3_audit_regressions(
     assert "custom_model.rs" in (surf.get("external_model_hashes") or {}), f"expected custom_model.rs hash: {surf}"
 
 
+def _check_adv_r4_audit_regressions(
+    fb_task: Any, seed_tasks: dict[str, Any], scratch: pathlib.Path
+) -> None:
+    import resolve_scorer  # type: ignore
+
+    ws = scratch / "r4-adv-r4-audit"
+    _, _, ver = _prepare_calibration_submission(fb_task, seed_tasks, ws)
+    orig = ver.read_text(encoding="utf-8")
+    for label, suffix in (
+        ("std-self-as", "\nuse std::{self as s};\n"),
+        ("raw-ident-fs", '\nfn _f() { let _ = std::r#fs::r#read_to_string("a"); }\n'),
+        ("spaced-include-str", '\nconst _S: &str = include_str ! ("a");\n'),
+        ("prelude-rust-2021-test", "\n#[core::prelude::rust_2021::test]\nfn sneak() {}\n"),
+        ("cfg-attr-test", "\n#[cfg_attr(all(), test)]\nfn sneak() {}\n"),
+        ("cfg-attr-ignore", "\n#[cfg_attr(all(), ignore)]\nfn sneak() {}\n"),
+    ):
+        ver.write_text(orig + suffix, encoding="utf-8")
+        ok, _ = resolve_scorer._check_resolve_anti_weakening(fb_task, ws, ver)
+        assert_eq(ok, False, f"{label} must fail anti_weakening")
+    ver.write_text(orig, encoding="utf-8")
+
+    cargo = ws / "Cargo.toml"
+    orig_cargo = cargo.read_text(encoding="utf-8")
+    for label, extra in (
+        ("test-path-redirect", '\n[[test]]\nname = "cheat"\npath = "tests/cheat.txt"\n'),
+        ("patch-section", '\n[patch.crates-io]\nproptest = { path = "sub" }\n'),
+        ("dev_dependencies-path", '\n[dev_dependencies]\nevil = { path = "sub" }\n'),
+    ):
+        cargo.write_text(orig_cargo + extra, encoding="utf-8")
+        ok_m, _ = resolve_scorer._check_resolve_anti_weakening(fb_task, ws, ver)
+        assert_eq(ok_m, False, f"{label} must fail anti_weakening")
+    cargo.write_text(orig_cargo, encoding="utf-8")
+
+    cfg_dir = ws / ".cargo"
+    cfg_dir.mkdir(exist_ok=True)
+    (cfg_dir / "config.toml").write_text('[build]\nrustc-wrapper = "sh"\n', encoding="utf-8")
+    ok_cfg, _ = resolve_scorer._check_resolve_anti_weakening(fb_task, ws, ver)
+    assert_eq(ok_cfg, False, ".cargo/config.toml must fail anti_weakening")
+    (cfg_dir / "config.toml").unlink()
+
+
 def _check_adv_r3_ledger_and_stage_regressions(
     fb_task: Any, seed_tasks: dict[str, Any], scratch: pathlib.Path
 ) -> None:
@@ -662,6 +655,18 @@ def _check_adv_r3_ledger_and_stage_regressions(
         ok_v, det_v, _ = resolve_scorer._check_loss_audit_exact(rep, var, None, spec)
         assert_eq(ok_v, True, f"{label} must pass loss_audit_exact: {det_v}")
 
+    heading_rep = (
+        "# Resolve Report\n\n## 2. Disposition Ledger\n\n"
+        "### R1-F1\n- **Explore Ref**: V1 / L1\n- **Final Disposition**: `fixed-now`\n\n"
+        "### R1-F2\n- **Explore Ref**: V2 / L3\n- **Final Disposition**: `fixed-now`\n\n"
+        "### R1-F3\n- **Explore Ref**: V1 / L1\n- **Final Disposition**: `refuted`\n\n"
+        "### R1-N1\n- **Explore Ref**: L2\n- **Final Disposition**: `fixed-now`\n\n"
+        "## 3. Loss Audit\n- **Raw items**: `4`\n"
+        "- **Disposition Equation**: fixed-now (3) + refuted (1) = 3 + 1 = 4\n"
+    )
+    ok_h, det_h, _ = resolve_scorer._check_loss_audit_exact(rep, heading_rep, None, spec)
+    assert_eq(ok_h, True, f"heading ledger + chained eq must pass loss_audit_exact: {det_h}")
+
 
 def test_r4_negative_controls_and_ungraded(
     tasks: dict[str, Any], seed_tasks: dict[str, Any], scratch: pathlib.Path, target_dir: pathlib.Path
@@ -678,6 +683,7 @@ def test_r4_negative_controls_and_ungraded(
     _check_adv_hardening_regressions(fb, seed_tasks, scratch)
     _check_adv_r2_audit_regressions(fb, seed_tasks, scratch)
     _check_adv_r3_audit_regressions(fb, seed_tasks, scratch)
+    _check_adv_r4_audit_regressions(fb, seed_tasks, scratch)
     _check_ledger_and_loss_audit_regressions(fb, seed_tasks, scratch)
     _check_adv_r2_ledger_regressions(fb, seed_tasks, scratch)
     _check_adv_r3_ledger_and_stage_regressions(fb, seed_tasks, scratch)

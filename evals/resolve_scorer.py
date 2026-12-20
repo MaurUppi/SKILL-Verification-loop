@@ -296,8 +296,8 @@ def _parse_heading_ledger(text: str) -> tuple[dict[str, dict[str, str]], list[st
         if key in entries:
             duplicates.append(key)
             continue
-        ref_m = re.search(r"(?im)explore\s+ref\s*[:|]\s*(.+)$", body)
-        disp_m = re.search(r"(?im)(?:final\s+)?disposition\s*[:|]\s*(.+)$", body)
+        ref_m = re.search(r"(?im)explore\s+ref[*`]*\s*[:|]\s*(.+)$", body)
+        disp_m = re.search(r"(?im)(?:final\s+)?disposition[*`]*\s*[:|]\s*(.+)$", body)
         entries[key] = {
             "row": body,
             "explore_ref": ref_m.group(1) if ref_m else "",
@@ -312,12 +312,9 @@ def _extract_dispositions_in_text(text: str) -> set[str]:
 
 
 def _split_equation_sides(eq_blob: str) -> tuple[str, str] | None:
-    if "==" in eq_blob:
-        lhs, rhs = eq_blob.split("==", 1)
-        return lhs, rhs
-    parts = re.split(r"(?<=\s)=(?=\s)", eq_blob, maxsplit=1)
-    if len(parts) == 2:
-        return parts[0], parts[1]
+    parts = re.split(r"==|(?<=\s)=(?=\s)", eq_blob)
+    if len(parts) >= 2:
+        return parts[0], parts[-1]
     if "=" in eq_blob:
         lhs, rhs = eq_blob.split("=", 1)
         return lhs, rhs

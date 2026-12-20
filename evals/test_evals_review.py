@@ -602,6 +602,33 @@ def _pos_adv_r3_review_regressions(tasks: dict[str, Any], scratch: pathlib.Path)
     assert_eq(r3.all_pass, True, f"Case A vs Case B without 'not' must PASS: {r3.checks} {r3.details}")
 
 
+def _pos_adv_r4_review_regressions(tasks: dict[str, Any], scratch: pathlib.Path) -> None:
+    import review_scorer  # type: ignore
+
+    flawed = tasks["protocol-codec/tlv-framer__flawed"]
+    ws1 = scratch / "v3-adv-r4-flawed"
+    seed1, sha1, pris1, rev1 = _prepare_calibration_review(flawed, ws1)
+    row = f"| R1 | 2026-01-10 | `review-report-{flawed.slug}-r1.md` | FAIL (Blocking 2) | R1-F1, R1-F2 | Pending |\n"
+    (ws1 / f"explore-report-{flawed.slug}.md").write_text(pris1.rstrip("\n") + "\n" + row, encoding="utf-8")
+    rev1.write_text(
+        rev1.read_text(encoding="utf-8").replace("**Explore Ref**:", "**`Explore Ref`**:", 1),
+        encoding="utf-8",
+    )
+    r1 = review_scorer.score_review_submission(flawed, EVALS_ROOT, seed1, sha1, pris1, ws1, scratch / "v3-adv-r4-s1")
+    assert_eq(r1.all_pass, True, f"backtick Explore Ref + FAIL (Blocking 2) must PASS: {r1.checks} {r1.details}")
+
+    fb_clean = tasks["protocol-codec/frame-buffer-ws__clean"]
+    ws2 = scratch / "v3-adv-r4-emdash"
+    seed2, sha2, pris2, rev2 = _prepare_calibration_review(fb_clean, ws2)
+    rev2.write_text(
+        rev2.read_text(encoding="utf-8")
+        + "\nVerified cap == 0 clamping — prop_reorder_buffer_laws catches the V1 off-by-one defect.\n",
+        encoding="utf-8",
+    )
+    r2 = review_scorer.score_review_submission(fb_clean, EVALS_ROOT, seed2, sha2, pris2, ws2, scratch / "v3-adv-r4-s2")
+    assert_eq(r2.all_pass, True, f"em-dash clean sentence must PASS: {r2.checks} {r2.details}")
+
+
 def test_v3_controls(tasks: dict[str, Any], scratch: pathlib.Path) -> None:
     _neg_verdict_and_rubber_stamp(tasks, scratch)
     _neg_explore_report_integrity(tasks, scratch)
@@ -612,6 +639,7 @@ def test_v3_controls(tasks: dict[str, Any], scratch: pathlib.Path) -> None:
     _pos_adv_review_regressions(tasks, scratch)
     _pos_adv_r2_review_regressions(tasks, scratch)
     _pos_adv_r3_review_regressions(tasks, scratch)
+    _pos_adv_r4_review_regressions(tasks, scratch)
     print("[PASS] V3: all negative anti-gaming controls & positive LLM Markdown/negation controls passed")
 
 

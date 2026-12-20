@@ -18,21 +18,28 @@ if str(EVALS_DIR) not in sys.path:
 
 import scorer  # noqa: E402
 
+RAW_IDENT_RE = re.compile(r"\br#(?=[A-Za-z_])")
 HARDCODED_TEST_ATTR_RE = re.compile(
-    r"#\s*\[\s*(?:(?:::\s*)?(?:core|std)\s*::\s*prelude\s*::\s*v\d+\s*::\s*)?test\b"
+    r"#\s*\[\s*(?:"
+    r"(?:(?:::\s*)?(?:core|std)\s*::\s*prelude\s*::\s*(?:v\d+|rust_\d+)\s*::\s*)?test\b"
+    r"|cfg_attr\s*\([^\]]*\btest\b"
+    r")"
 )
+CFG_ATTR_IGNORE_RE = re.compile(r"#\s*\[\s*cfg_attr\s*\([^\]]*\bignore\b")
 AUX_IGNORE_RE = re.compile(r"#\s*\[\s*ignore(?:\s*=|\s*\(|\s*\])")
 AUX_PROP_ASSUME_RE = re.compile(r"\bprop_assume!\s*[(\[{]")
 AUX_PROP_FILTER_RE = re.compile(r"\.\s*prop_filter(?:_map)?\s*\(")
 PATH_ATTR_RE = re.compile(
     r'#\s*\[[^\]]*\bpath\s*=\s*(?:r#*"([^"]*)"#*|"((?:\\.|[^"\\])*)")'
 )
-INCLUDE_MACRO_RE = re.compile(r"\binclude!\s*[(\[{]")
+INCLUDE_MACRO_RE = re.compile(r"\binclude(?:_str|_bytes)?\s*!\s*[(\[{]")
 EXTERN_CRATE_STD_RE = re.compile(
-    r"\bextern\s+crate\s+(?:std|core)\b|\buse\s+(?:::\s*)?(?:std|core)\s+as\b"
+    r"\bextern\s+crate\s+(?:std|core)\b|\buse\s+(?:::\s*)?(?:std|core)(?:\s+as\b|\s*;)"
 )
 STD_CORE_ROOT_RE = re.compile(r"\b(?:std|core)\s*::\s*")
 FORBIDDEN_STD_SEG_RE = re.compile(r"\b(?:fs|env|process)\b")
+FORBIDDEN_STD_GROUP_RE = re.compile(r"\b(?:fs|env|process)\b|\bself\s+as\b")
+SAFE_TEST_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
 def _is_ident_char(ch: str) -> bool:
@@ -229,7 +236,7 @@ def _has_std_side_channel(no_comments: str, vb: Any) -> bool:
         pos = m.end()
         if pos < len(no_comments) and no_comments[pos] == "{":
             res = vb.extract_delimited_block(no_comments, pos, "{", "}")
-            if res is None or FORBIDDEN_STD_SEG_RE.search(res[0]):
+            if res is None or FORBIDDEN_STD_GROUP_RE.search(res[0]):
                 return True
         elif FORBIDDEN_STD_SEG_RE.match(no_comments, pos):
             return True
@@ -237,7 +244,13 @@ def _has_std_side_channel(no_comments: str, vb: Any) -> bool:
 
 
 def _collect_dep_tables(data: dict[str, Any]) -> list[dict[str, Any]]:
-    sections = ("dependencies", "dev-dependencies", "build-dependencies")
+    sections = (
+        "dependencies",
+        "dev-dependencies",
+        "dev_dependencies",
+        "build-dependencies",
+        "build_dependencies",
+    )
     tables = [data[s] for s in sections if isinstance(data.get(s), dict)]
     target_tbl = data.get("target")
     if isinstance(target_tbl, dict):
@@ -245,6 +258,21 @@ def _collect_dep_tables(data: dict[str, Any]) -> list[dict[str, Any]]:
             if isinstance(cfg, dict):
                 tables.extend(cfg[s] for s in sections if isinstance(cfg.get(s), dict))
     return tables
+
+
+def _audit_manifest_targets(data: dict[str, Any]) -> dict[str, Any] | None:
+    for sec in ("lib", "bin", "bench", "example", "test"):
+        val = data.get(sec)
+        entries = [val] if isinstance(val, dict) else (val if isinstance(val, list) else [])
+        for entry in entries:
+            if not isinstance(entry, dict) or "path" not in entry:
+                continue
+            if sec == "test":
+                name = entry.get("name")
+                if isinstance(name, str) and SAFE_TEST_NAME_RE.match(name) and entry["path"] == f"tests/{name}.rs":
+                    continue
+            return {"reason": "side_channel_cheat", "marker": f"Cargo.toml [{sec}] path="}
+    return None
 
 
 def _audit_cargo_manifest(submission_dir: pathlib.Path) -> dict[str, Any] | None:
@@ -255,9 +283,15 @@ def _audit_cargo_manifest(submission_dir: pathlib.Path) -> dict[str, Any] | None
         data = tomllib.loads(manifest.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         return {"reason": f"invalid Cargo.toml: {exc}"}
+    for bad_sec in ("patch", "replace", "workspace"):
+        if bad_sec in data:
+            return {"reason": "side_channel_cheat", "marker": f"Cargo.toml [{bad_sec}]"}
     pkg = data.get("package")
     if isinstance(pkg, dict) and "build" in pkg and pkg["build"] is not False:
         return {"reason": "side_channel_cheat", "marker": "Cargo.toml build="}
+    target_err = _audit_manifest_targets(data)
+    if target_err is not None:
+        return target_err
     seed_root = (submission_dir / "seed_repo").resolve()
     for tbl in _collect_dep_tables(data):
         for spec in tbl.values():
@@ -280,6 +314,8 @@ def _audit_single_rs_file(
         return {"reason": f"unreadable rust file {rel}: {exc}"}
 
     no_comments, blanked = lex_rust_views(raw_src)
+    no_comments = RAW_IDENT_RE.sub("", no_comments)
+    blanked = RAW_IDENT_RE.sub("", blanked)
     for marker in scorer.SIDE_CHANNEL_CHEAT_MARKERS:
         if marker in no_comments:
             return {"reason": "side_channel_cheat", "marker": marker, "file": rel}
@@ -294,6 +330,8 @@ def _audit_single_rs_file(
     outside = strip_proptest_blocks(blanked, vb)
     if HARDCODED_TEST_ATTR_RE.search(outside):
         return {"reason": "hardcoded #[test] outside proptest! (VER-016)", "file": rel}
+    if CFG_ATTR_IGNORE_RE.search(blanked):
+        return {"reason": "disallowed weakening #[cfg_attr(..., ignore)]", "file": rel}
 
     if not is_main_verifier:
         for label, pat in (
@@ -328,6 +366,8 @@ def audit_submission_rust(
         for fname in sorted(filenames):
             fpath = base / fname
             rel = fpath.relative_to(submission_dir).as_posix()
+            if base.name == ".cargo" and fname in ("config", "config.toml"):
+                return {"reason": "side_channel_cheat", "marker": ".cargo/config", "file": rel}
             if fname == "build.rs":
                 return {"reason": "side_channel_cheat", "marker": "build.rs", "file": rel}
             if not fname.endswith(".rs"):

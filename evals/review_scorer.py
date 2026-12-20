@@ -51,7 +51,7 @@ NOTE_ROW_RE = re.compile(r"(?m)^\|\s*\*{0,2}`?(R1-N\d+)`?\*{0,2}\s*\|(.*)$")
 UNSCOPED_ID_RE = re.compile(
     r"(?m)^#{2,4}\s+\*{0,2}`?(?:F\d+|R0\d+|R\d{2,})`?\*{0,2}(?:\s|$|—|-|:)"
 )
-EXPLORE_REF_RE = re.compile(r"(?im)explore\s+ref\*{0,2}\s*[:|]\s*(.+)$")
+EXPLORE_REF_RE = re.compile(r"(?im)explore\s+ref[*`]*\s*[:|]\s*(.+)$")
 VER_ID_RE = re.compile(r"\bVER-(?:00[1-9]|01[0-6])\b")
 EVIDENCE_STATUS_RE = re.compile(
     r"(?im)(?:evidence\s*status|证据状态)\s*[*:`\s]+[^\n]*\b(?:run|read from source|proposed experiment)\b"
@@ -72,7 +72,7 @@ NEGATION_RE = re.compile(
     r")\b"
 )
 CLAUSE_SPLIT_RE = re.compile(
-    r"(?i)[.;!?]+|\band\s+(?:confirmed|catches|verified)\b|\b(?:while|whereas|vs\.?|versus)\b|,\s*(?=(?:confirming|catching)\b)"
+    r"(?i)[.;!?—]+|\band\s+(?:confirmed|catches|verified)\b|\b(?:while|whereas|vs\.?|versus)\b|,\s*(?=(?:confirming|catching)\b)"
 )
 PLACEHOLDER_ROW_TOKEN = "*(no reviews recorded yet)*"
 MD_HEADING_RE = re.compile(r"(?m)^#\s+\S+")
@@ -158,7 +158,9 @@ def _row_matches_verdict(row: str, status: str | None, blocking: int | None) -> 
     has_status = re.search(rf"\b{re.escape(status)}\b", row) is not None
     has_blocking = (
         re.search(
-            rf"\bblocking`?\*{{0,2}}\s*(?:[:=]\s*\*{{0,2}}\s*\*{{0,2}}`?(?<!\d){blocking}(?!\d)|\(\s*\*{{0,2}}`?(?<!\d){blocking}(?!\d)`?\*{{0,2}}\s*\))"
+            rf"\bblocking`?\*{{0,2}}(?:\s*[:=]\s*\*{{0,2}}\s*\*{{0,2}}`?(?<!\d){blocking}(?!\d)"
+            rf"|\s*\(\s*\*{{0,2}}`?(?<!\d){blocking}(?!\d)`?\*{{0,2}}\s*\)"
+            rf"|\s+\*{{0,2}}`?(?<!\d){blocking}(?!\d))"
             rf"|(?<!\d){blocking}(?!\d)`?\*{{0,2}}\s+\*{{0,2}}`?blocking\b",
             row,
             re.IGNORECASE,
